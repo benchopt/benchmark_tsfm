@@ -16,6 +16,7 @@ event_detection    : metric(y_true, y_pred, **kw) -> float
 
 import warnings
 from collections.abc import Iterable, Sequence
+from typing import Any
 
 import numpy as np
 from sklearn.metrics import (
@@ -27,6 +28,10 @@ from sklearn.metrics import (
 )
 
 from benchmark_utils.outputs import ForecastOutput
+
+# sklearn accepts int (0/1) for zero_division at runtime, but its stub only
+# types the str sentinel "warn"; typing the value as Any keeps pyright happy.
+_ZERO_DIV: Any = 0
 
 # ---------------------------------------------------------------------------
 # Forecasting — internal helpers
@@ -50,9 +55,7 @@ def _point_from_forecast(forecast: ForecastOutput) -> np.ndarray:
     return quants.mean(axis=-1)
 
 
-def _seasonal_naive_scale(
-    y_train: Iterable[np.ndarray], seasonality: int
-) -> float:
+def _seasonal_naive_scale(y_train: Iterable[np.ndarray], seasonality: int) -> float:
     """MAE of the seasonal-naive forecast on training series. Used by MASE."""
     scales = []
     for ts in y_train:
@@ -197,9 +200,7 @@ def mase(
     return float(np.mean(err) / scale)
 
 
-def _masked_mean(
-    values: np.ndarray, valid_mask: np.ndarray | None
-) -> float:
+def _masked_mean(values: np.ndarray, valid_mask: np.ndarray | None) -> float:
     if valid_mask is None:
         return float(np.mean(values))
     return float(np.mean(values[valid_mask]))
@@ -360,7 +361,7 @@ def balanced_accuracy(y_true, y_pred):
 
 
 def f1_weighted(y_true, y_pred):
-    return float(f1_score(y_true, y_pred, average="weighted", zero_division=0))
+    return float(f1_score(y_true, y_pred, average="weighted", zero_division=_ZERO_DIV))
 
 
 # ---------------------------------------------------------------------------
@@ -414,14 +415,14 @@ def f1_pa(y_true, y_score, threshold=None):
         for thr in thresholds:
             y_pred = (y_score_cat >= thr).astype(int)
             y_pred_pa = _point_adjust(y_true_cat, y_pred)
-            f = float(f1_score(y_true_cat, y_pred_pa, zero_division=0))
+            f = float(f1_score(y_true_cat, y_pred_pa, zero_division=_ZERO_DIV))
             if f > best_f1:
                 best_f1 = f
         return best_f1
 
     y_pred = (y_score_cat >= threshold).astype(int)
     y_pred_pa = _point_adjust(y_true_cat, y_pred)
-    return float(f1_score(y_true_cat, y_pred_pa, zero_division=0))
+    return float(f1_score(y_true_cat, y_pred_pa, zero_division=_ZERO_DIV))
 
 
 def _point_adjust(y_true, y_pred):
