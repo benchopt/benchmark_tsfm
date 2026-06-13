@@ -286,11 +286,10 @@ class BaseTSFMSolver(BaseSolver):
         forward call, 128 unless the subclass declares it as a parameter.
     """
 
-    supported_tasks: set[TaskType]
     task: TaskType
 
     X_train: Sequence[np.ndarray]
-    y_train: Sequence[np.ndarray]
+    y_train: Sequence[np.ndarray] | None
     meta: dict[str, Any]
 
     model: Any
