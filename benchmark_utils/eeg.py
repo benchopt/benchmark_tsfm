@@ -2,13 +2,22 @@
 
 EEG datasets return windows in µV, filtered but not standardized, with the
 electrode names (``ch_names``) and the sampling frequency (``sfreq``). Each
-solver normalizes the windows as its model was pretrained.
+solver normalizes the windows as its model was pretrained. Other series reach
+the EEG models as stand-in electrodes, interpolated to ``STAND_IN_LENGTH``
+samples read at the model rate.
 """
 
 from math import gcd
 
 import numpy as np
+from scipy.interpolate import interp1d
 from scipy.signal import resample_poly
+
+STAND_IN_CHANNELS = [
+    "Fp1", "Fp2", "F7", "F3", "Fz", "F4", "F8", "T7", "C3", "Cz",
+    "C4", "T8", "P7", "P3", "Pz", "P4", "P8", "O1", "O2",
+]  # fmt: skip
+STAND_IN_LENGTH = 512
 
 
 def resample(x: np.ndarray, sfreq: float, target_sfreq: float) -> np.ndarray:
@@ -31,6 +40,25 @@ def resample(x: np.ndarray, sfreq: float, target_sfreq: float) -> np.ndarray:
         return x
     g = gcd(int(sfreq), int(target_sfreq))
     return resample_poly(x, up=int(target_sfreq) // g, down=int(sfreq) // g, axis=-1)
+
+
+def to_model_rate(x: np.ndarray, meta: dict, sfreq: float) -> np.ndarray:
+    """Windows ``(..., T)`` at the model rate ``sfreq``.
+
+    EEG windows are resampled from ``meta["sfreq"]``. Other series have no
+    rate, so they are interpolated to ``STAND_IN_LENGTH`` samples.
+    """
+    if meta.get("modality") == "eeg":
+        return resample(x, meta["sfreq"], sfreq)
+    grid = np.linspace(0, 1, x.shape[-1])
+    return interp1d(grid, x, axis=-1)(np.linspace(0, 1, STAND_IN_LENGTH))
+
+
+def channel_names(meta: dict, n_chans: int) -> list[str]:
+    """The electrode names of EEG windows, stand-in names for other series."""
+    if meta.get("modality") == "eeg":
+        return list(meta["ch_names"])
+    return STAND_IN_CHANNELS[:n_chans]
 
 
 def split_subjects(
