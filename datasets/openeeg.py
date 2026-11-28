@@ -3,7 +3,7 @@
 The datasets are pre-windowed by braindecode and hosted on the Hugging Face
 Hub. Each window is returned as a (T, C) array in µV, and the split keeps the
 subjects of the test set out of the training set, as in Open EEG Bench. Its
-validation subjects join the training set.
+validation subjects are left out: they only serve its early stopping.
 
 Data contract output
 --------------------
@@ -35,14 +35,14 @@ DATASETS = {
     "arithmetic_zyma2019": dict(
         revision="8359206e7e1b3d1f068033348e291d6677be1920",
         n_classes=2,
-        train=[f"{i:02d}" for i in range(32)],
+        train=[f"{i:02d}" for i in range(28)],
         test=[f"{i:02d}" for i in range(32, 36)],
     ),
     # BCI Competition IV 2a, 4-class motor imagery, 9 subjects.
     "bcic2a": dict(
         revision="3585206f74463e787688a0f4afd12605c9be700c",
         n_classes=4,
-        train=[1, 2, 3, 4, 5, 6],
+        train=[1, 2, 3],
         test=[7, 8, 9],
     ),
 }
