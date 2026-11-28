@@ -2,6 +2,8 @@
 
 Directly supports:
   - forecasting : zero-shot via ``TimestralForecaster.forecast``
+  - classification : ``time_embed_batch`` gives the transformer output over the
+    context, which the base solver mean-pools into a linear probe
 
 Model loading is done in ``set_objective`` (untimed). Windows are packed
 into one left-NaN-padded ``(B, V, T)`` context per call. ``hist_covars`` go
@@ -57,7 +59,7 @@ class Solver(BaseTSFMSolver):
 
     @property
     def supported_tasks(self):
-        return {"forecasting"}
+        return {"forecasting", "classification"}
 
     @property
     def model_id(self) -> str:
@@ -76,6 +78,29 @@ class Solver(BaseTSFMSolver):
         """Indices of the canonical fan inside the model's native fan."""
         levels = self.model.quantile_levels
         return tuple(levels.index(q) for q in self.quantile_levels)
+
+    def time_embed_batch(self, inputs):
+        # The transformer output is caught during a one-patch forecast; its last
+        # token is the forecast token, the others encode the context.
+        captured = {}
+        handle = self.model.model.transformer.register_forward_hook(
+            lambda _, __, out: captured.update(h=out)
+        )
+        results = []
+        try:
+            for inp in inputs:
+                with torch.no_grad():
+                    self.model.forecast(
+                        inp.numpy().T[None],  # (1, C, T)
+                        prediction_length=self.model.patch_size,
+                        symmetric_averaging=False,
+                    )
+                # (C, tokens, D) -> (tokens, C * D), the variates side by side
+                emb = rearrange(captured["h"][:, :-1].float(), "c t d -> t (c d)")
+                results.append(emb.cpu())
+        finally:
+            handle.remove()
+        return results
 
     def forecast_batch(
         self,
