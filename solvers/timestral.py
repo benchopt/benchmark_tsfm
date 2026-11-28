@@ -21,7 +21,7 @@ import torch
 from einops import rearrange
 from timestral import TimestralForecaster
 
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
 from benchmark_utils.covariates import Covariates
 from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
@@ -86,21 +86,21 @@ class Solver(BaseTSFMSolver):
         handle = self.model.model.transformer.register_forward_hook(
             lambda _, __, out: captured.update(h=out)
         )
-        results = []
+
+        def embed(x):  # (B, T, C) -> B windows of (tokens, C * D)
+            with torch.no_grad():
+                self.model.forecast(
+                    x.numpy().transpose(0, 2, 1),
+                    prediction_length=self.model.patch_size,
+                    symmetric_averaging=False,
+                )
+            h = captured["h"][:, :-1].float().cpu()
+            return rearrange(h, "(b c) t d -> b t (c d)", b=len(x))
+
         try:
-            for inp in inputs:
-                with torch.no_grad():
-                    self.model.forecast(
-                        inp.numpy().T[None],  # (1, C, T)
-                        prediction_length=self.model.patch_size,
-                        symmetric_averaging=False,
-                    )
-                # (C, tokens, D) -> (tokens, C * D), the variates side by side
-                emb = rearrange(captured["h"][:, :-1].float(), "c t d -> t (c d)")
-                results.append(emb.cpu())
+            return embed_in_batches(inputs, embed, self.inference_batch_size)
         finally:
             handle.remove()
-        return results
 
     def forecast_batch(
         self,

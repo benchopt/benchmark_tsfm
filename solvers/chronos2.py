@@ -26,7 +26,7 @@ from chronos.chronos2 import Chronos2Pipeline
 from einops import rearrange
 
 from benchmark_utils.adapters import POOLERS
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
 from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
@@ -117,18 +117,15 @@ class Solver(BaseTSFMSolver):
 
     def embed_batch(self, inputs):
         pooler = POOLERS[self.pooler]()
-        results = []
-        for inp in inputs:
+
+        def embed(x):  # (B, T, C) -> B vectors of C * D
             # Chronos-2 treats NaN as missing, but +/-inf would make it all NaN.
-            inp = torch.where(torch.isfinite(inp), inp, torch.nan)
-            context = inp.T.unsqueeze(0)  # (1, C, T), Chronos-2 input format
+            x = torch.where(torch.isfinite(x), x, torch.nan)
             with torch.no_grad():
-                embeddings, _ = self.model.embed(context)  # list[(C, T_tok, D)]
-            emb_np = torch.stack(list(embeddings))[0].float().cpu().numpy()
-            # Reshape to (1, T_tok, C, D) to match pooler convention (..., T, V, D)
-            emb_4d = emb_np.transpose(1, 0, 2)[None]  # (1, T_tok, C, D)
-            pooled = pooler.pool(emb_4d)  # (1, C, D)
-            results.append(
-                torch.from_numpy(pooled[0].reshape(-1).astype(np.float32))  # (C*D,)
-            )
-        return results
+                embeddings, _ = self.model.embed(x.transpose(1, 2))  # (C, T_tok, D)
+            # (B, C, T_tok, D) -> (B, T_tok, C, D), the pooler convention
+            emb = torch.stack(list(embeddings)).float().cpu().numpy()
+            pooled = pooler.pool(emb.transpose(0, 2, 1, 3))  # (B, C, D)
+            return torch.from_numpy(pooled.reshape(len(x), -1).astype(np.float32))
+
+        return embed_in_batches(inputs, embed, 256)
