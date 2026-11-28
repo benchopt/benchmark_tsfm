@@ -50,7 +50,7 @@ class Solver(BaseTSFMSolver):
         for i in range(0, len(inputs), self.batch_size):
             x = torch.stack(inputs[i : i + self.batch_size]).float().numpy()
             x = to_model_rate(x.transpose(0, 2, 1), self.meta, CBRAMOD_SFREQ)
-            if self.meta.get("modality") == "eeg":
+            if "sfreq" in self.meta:  # EEG, in µV
                 x = x / 100  # µV to the 100 µV unit of the pretraining
             else:
                 x = (x - x.mean(axis=-1, keepdims=True)) / x.std(

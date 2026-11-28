@@ -48,7 +48,7 @@ def to_model_rate(x: np.ndarray, meta: dict, sfreq: float) -> np.ndarray:
     EEG windows are resampled from ``meta["sfreq"]``. Other series have no
     rate, so they are interpolated to ``STAND_IN_LENGTH`` samples.
     """
-    if meta.get("modality") == "eeg":
+    if "sfreq" in meta:  # EEG windows come with their rate and electrodes
         return resample(x, meta["sfreq"], sfreq)
     grid = np.linspace(0, 1, x.shape[-1])
     return interp1d(grid, x, axis=-1)(np.linspace(0, 1, STAND_IN_LENGTH))
@@ -56,7 +56,7 @@ def to_model_rate(x: np.ndarray, meta: dict, sfreq: float) -> np.ndarray:
 
 def channel_names(meta: dict, n_chans: int) -> list[str]:
     """The electrode names of EEG windows, stand-in names for other series."""
-    if meta.get("modality") == "eeg":
+    if "ch_names" in meta:
         return list(meta["ch_names"])
     return STAND_IN_CHANNELS[:n_chans]
 
