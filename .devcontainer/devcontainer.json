@@ -2,7 +2,7 @@
 // README at: https://github.com/devcontainers/templates/tree/main/src/python
 {
 	"name": "Benchmark TSFM",
-	"image": "mcr.microsoft.com/devcontainers/anaconda:3",
+	"image": "mcr.microsoft.com/devcontainers/miniconda:3",
 	"remoteUser": "root",
 
 	"runArgs": [
@@ -19,6 +19,9 @@
 
 	"customizations": {
 		"vscode": {
+			"settings": {
+				"python.defaultInterpreterPath": "/opt/conda/envs/tsfm/bin/python"
+			},
 			"extensions": [
 				"ms-python.python",
 				"charliermarsh.ruff",
