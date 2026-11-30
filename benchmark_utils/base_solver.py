@@ -429,6 +429,7 @@ class BaseTSFMSolver(BaseSolver):
                 )
 
             case "event_detection":
+                assert self.y_train is not None, "event_detection needs y_train"
                 if self.can_time_embed:
                     adapter = _TimeEmbedEventAdapter(self)
                     adapter.fit(self.X_train, self.y_train)

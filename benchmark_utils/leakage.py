@@ -171,8 +171,8 @@ def detect_forecast_leakage(
             covariates=forecast_input.covariates,
         )
     )
-    _validate_output(baseline)
-    _validate_output(perturbed)
+    baseline = _validate_output(baseline)
+    perturbed = _validate_output(perturbed)
 
     offending: List[int] = []
     max_abs_diff = 0.0
@@ -200,9 +200,10 @@ def detect_forecast_leakage(
     )
 
 
-def _validate_output(output) -> None:
+def _validate_output(output) -> ForecastOutput:
     if not isinstance(output, ForecastOutput):
         raise TypeError(
             "leakage probe expects predict() to return a ForecastOutput, "
             f"got {type(output).__name__}"
         )
+    return output
