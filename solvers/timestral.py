@@ -110,17 +110,13 @@ class Solver(BaseTSFMSolver):
         t_max = max(inputs[idx].shape[0] for idx in idxs)
         n_patched = (t_max + 31) // 32
         heads = self.model.config.num_heads
-        rows_per_call = max(
-            1, self.SDPA_SCORE_FLOATS // (heads * n_patched**2)
-        )
+        rows_per_call = max(1, self.SDPA_SCORE_FLOATS // (heads * n_patched**2))
         v = inputs[idxs[0]].shape[1]
-        n_cov = 0 if past[idxs[0]] is None else past[idxs[0]].shape[1]
-        batch_cap = max(
-            1, min(self.inference_batch_size, rows_per_call // (v + n_cov))
-        )
+        past0 = past[idxs[0]]
+        n_cov = 0 if past0 is None else past0.shape[1]
+        batch_cap = max(1, min(self.inference_batch_size, rows_per_call // (v + n_cov)))
         return [
-            idxs[start : start + batch_cap]
-            for start in range(0, len(idxs), batch_cap)
+            idxs[start : start + batch_cap] for start in range(0, len(idxs), batch_cap)
         ]
 
     def _forecast_group(
@@ -133,7 +129,8 @@ class Solver(BaseTSFMSolver):
         """Forecast the subset ``idxs`` of a batch in a single call."""
         t_max = max(inputs[idx].shape[0] for idx in idxs)
         v = inputs[idxs[0]].shape[1]
-        n_past = 0 if past[idxs[0]] is None else past[idxs[0]].shape[1]
+        past0 = past[idxs[0]]
+        n_past = 0 if past0 is None else past0.shape[1]
         # NaN = an unobserved step for the model; left padding hence
         # encodes a series start moved later, never altered data.
         context = np.full((len(idxs), v, t_max), np.nan, dtype=np.float32)
@@ -145,7 +142,7 @@ class Solver(BaseTSFMSolver):
         for row, idx in enumerate(idxs):
             seq = inputs[idx].numpy().T  # (T, V) -> (V, T)
             context[row, :, t_max - seq.shape[-1] :] = seq
-            if n_past:
+            if cov is not None:
                 row_cov = np.asarray(past[idx], dtype=np.float32).T
                 cov[row, :, t_max - row_cov.shape[-1] :] = row_cov
         forecast = self.model.forecast(
