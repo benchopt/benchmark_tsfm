@@ -67,7 +67,7 @@ def _seasonal_naive_scale(y_train: Iterable[np.ndarray], seasonality: int) -> fl
 
 
 def _seasonal_naive_scales_per_window(
-    histories: Iterable[np.ndarray],
+    histories: Sequence[np.ndarray],
     cutoff_indexes: Iterable[Sequence[int]],
     seasonality: int,
     nan_masks: Sequence[np.ndarray | None] | None = None,
@@ -163,7 +163,7 @@ def mase(
     forecast: ForecastOutput,
     y_train: Iterable[np.ndarray] | None = None,
     seasonality: int = 1,
-    histories: Iterable[np.ndarray] | None = None,
+    histories: Sequence[np.ndarray] | None = None,
     cutoff_indexes: Iterable[Sequence[int]] | None = None,
     nan_masks: Sequence[np.ndarray | None] | None = None,
     valid_mask: np.ndarray | None = None,
@@ -196,6 +196,8 @@ def mase(
         valid_mask = valid_mask & ~np.isnan(scales)[:, None, :]
         with np.errstate(divide="ignore", invalid="ignore"):
             return float(np.mean(scaled[valid_mask]))
+    if y_train is None:
+        raise ValueError("mase needs either histories + cutoff_indexes or y_train")
     scale = _seasonal_naive_scale(y_train, seasonality)
     return float(np.mean(err) / scale)
 

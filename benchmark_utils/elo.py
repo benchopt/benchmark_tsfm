@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 from bencheval.evaluator import BenchmarkEvaluator
 
-ELO_ANCHOR = 1000.0  # Elo assigned to the anchor solver (see BASELINE_PREFERENCES)
+ELO_ANCHOR = 1000  # Elo assigned to the anchor solver (see BASELINE_PREFERENCES)
 N_BOOTSTRAP = 200
 
 # Reference baseline for Elo normalisation. We prefer "Seasonal Naive" — the
