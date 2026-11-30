@@ -46,6 +46,12 @@ To run the test suite, install them with ``benchopt install`` (which needs an ac
    $ benchopt install . -s Chronos2 -s Timestral -s TabICL-v2 -y
    $ python -m pytest
 
+Type checking is configured in ``pyproject.toml``; run it with:
+
+.. code-block::
+
+   $ pip install pyright && pyright
+
 .. |Build Status| image:: https://github.com/benchopt/benchmark_tsfm/workflows/Tests/badge.svg
    :target: https://github.com/benchopt/benchmark_tsfm/actions
 .. |Python 3.12+| image:: https://img.shields.io/badge/python-3.12%2B-blue
