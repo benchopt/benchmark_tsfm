@@ -191,7 +191,7 @@ class Dataset(BaseDataset):
     # Read by the solvers' skip without loading the data.
     task = "event_detection"
 
-    requirements = ["wfdb"]
+    requirements = ["pip::wfdb"]
 
     parameters = {
         "record_ids": ["all"],

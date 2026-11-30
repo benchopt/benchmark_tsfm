@@ -12,11 +12,11 @@ benchmark results and producing statistical comparison figures.
 The scripts share the benchmark's `.venv`:
 
 ```bash
-uv venv --python 3.11 .venv
-VIRTUAL_ENV=$PWD/.venv uv pip install -U benchopt scikit-learn aeon \
-    scikit-posthocs matplotlib
+uv venv --python 3.12 .venv
+VIRTUAL_ENV=$PWD/.venv uv pip install -U --group scripts
 ```
 
+The `scripts` dependency group is defined in `pyproject.toml`.
 `scikit-posthocs` (and its `statsmodels` / `seaborn` deps) is only required by
 `plot_cd_grid.py`; the FEV importer needs nothing beyond `numpy` / `pandas`.
 

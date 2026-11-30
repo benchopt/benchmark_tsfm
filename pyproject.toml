@@ -1,3 +1,38 @@
+# Dependencies for running the benchmark itself are declared per component in
+# the ``requirements`` attribute of ``objective.py``, ``datasets/*.py``,
+# ``solvers/*.py`` and ``plots/*.py`` (installed by ``benchopt install``).
+# The groups below cover everything run outside of benchopt:
+#   pip install --group test      # pytest suite (used by CI)
+#   pip install --group scripts   # scripts/ and plots/ CLIs
+[dependency-groups]
+core = [
+    # TODO: switch to "benchopt>=1.10.1" once released on PyPI; objective.py
+    # requires min_benchopt_version = "1.10.1".
+    "benchopt @ git+https://github.com/benchopt/benchopt.git",
+    "numpy",
+    "pandas",
+    "scikit-learn",
+    "aeon>=1.0",
+]
+test = [
+    { include-group = "core" },
+    "pytest",
+    # Solver packages imported by tests/solvers/.
+    "chronos-forecasting>=2.2",
+    "einops",
+    "timestral @ git+https://github.com/mistralai/timestral.git",
+]
+scripts = [
+    { include-group = "core" },
+    "scikit-posthocs",
+    "matplotlib",
+]
+
+[tool.uv.pip]
+# Otherwise uv may pick a numba prerelease (no upper numpy bound) to satisfy
+# the newest numpy, which breaks aeon's numba code.
+prerelease = "disallow"
+
 [tool.ruff]
 line-length = 88
 

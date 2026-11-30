@@ -29,9 +29,12 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       - name: Install test dependencies
-        run: pip install numpy scikit-learn pytest benchopt chronos-forecasting einops "timestral @ git+https://github.com/mistralai/timestral.git"
+        # Dependency groups are defined in pyproject.toml (needs pip >= 25.1).
+        run: |
+          python -m pip install -U pip
+          pip install --group test
       - name: Run all pytest tests
         # ``python -m pytest`` (not the bare ``pytest`` script) puts the repo
         # root on sys.path, so ``import benchmark_utils`` resolves to the real
