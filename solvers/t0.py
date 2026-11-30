@@ -36,7 +36,10 @@ class Solver(BaseTSFMSolver):
     Parameters
     ----------
     checkpoint : str
-        Hugging Face model id of the T0 checkpoint.
+        Hugging Face model id of the T0 checkpoint. All published ones
+        work: ``theforecastingcompany/t0-gamma`` (default),
+        ``theforecastingcompany/t0-beta`` and
+        ``theforecastingcompany/t0-alpha``.
     context_length : int or None
         Keep only the most recent ``context_length`` steps of each
         history; ``None`` keeps the full history, as TFC's GIFT-Eval
