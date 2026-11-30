@@ -1,149 +1,103 @@
 """T0 solver for the TSFM benchmark (local inference).
 
-Runs The Forecasting Company's open-weights T0 model
-(https://huggingface.co/theforecastingcompany/t0-alpha) for zero-shot
-forecasting via the ``tfc-t0`` package.
+Runs The Forecasting Company's open-weights T0 models
+(https://huggingface.co/collections/theforecastingcompany/t0-model-family)
+via the ``tfc-t0`` package.
 
-Model loading is done in ``set_objective`` (untimed). Inference batches
-every (series, cutoff) pair into ``T0Forecaster.predict`` calls: the
-model treats NaN as missing, so variable-length histories are
-left-padded with NaN into a single ``(B, C, T_max)`` tensor. Pairs are
-grouped by channel count so each group forms a rectangular batch, and
-each group is chunked by ``batch_size`` to bound memory.
+Directly supports:
+  - forecasting : zero-shot via ``T0Forecaster.predict``
+
+Additionally provides, through the default adaptation strategies:
+  - anomaly_detection : forecast-residual scores.
+
+The package exposes no embedding API, so classification is skipped.
+
+Each ``forecast_batch`` call is a single ``T0Forecaster.predict``:
+``batch_series`` right-aligns the variable-length (series, cutoff)
+histories and marks the left fill as padding, and its group ids keep
+the variates of a multivariate series attending to one another.
 
 References
 ----------
-    https://huggingface.co/theforecastingcompany/t0-alpha
+    https://github.com/theforecastingcompany/tfc-t0
 """
 
-import numpy as np
 import torch
-from benchopt import BaseSolver
-from t0 import T0Forecaster
+from einops import rearrange
+from t0 import T0Forecaster, batch_series
 
-from benchmark_utils.adapters.base import BaseTSFMAdapter
-from benchmark_utils.inputs import ForecastInput
-from benchmark_utils.outputs import ForecastOutput
-
-SUPPORTED_TASKS = {"forecasting"}
-
-QUANTILE_LEVELS = (0.1, 0.25, 0.5, 0.75, 0.9)
+from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
-class _T0Forecaster(BaseTSFMAdapter):
-    """T0 forecaster — native quantile output, NaN-padded batching."""
-
-    def __init__(self, model, prediction_length, batch_size):
-        self.model = model
-        self.prediction_length = prediction_length
-        self.batch_size = batch_size
-        self.quantile_levels = QUANTILE_LEVELS
-
-    def predict(self, x: ForecastInput, prediction_length=None) -> ForecastOutput:
-        horizon = prediction_length or self.prediction_length
-        groups, per_series_shape = self._build_groups(x)
-        if not groups:
-            return ForecastOutput(quantiles=[], quantile_levels=self.quantile_levels)
-
-        Q = len(self.quantile_levels)
-        per_series = [
-            np.empty((n_cutoffs, horizon, C, Q), dtype=np.float32)
-            for C, n_cutoffs in per_series_shape
-        ]
-        for histories, layout in groups.values():
-            preds = self._predict_group(histories, horizon)  # (B, C, H, Q)
-            for (series_idx, cutoff_idx), pred in zip(layout, preds):
-                # (C, H, Q) -> (H, C, Q)
-                per_series[series_idx][cutoff_idx] = pred.transpose(1, 0, 2)
-        return ForecastOutput(
-            quantiles=per_series, quantile_levels=self.quantile_levels
-        )
-
-    def _build_groups(self, x):
-        """Group (series, cutoff) histories by channel count.
-
-        Returns ``{C: (histories, layout)}`` where ``histories`` is a list
-        of ``(C, T_cutoff)`` arrays and ``layout`` the matching
-        ``(series_idx, cutoff_idx)`` pairs, plus per-series ``(C, n_cutoffs)``.
-        """
-        groups = {}
-        per_series_shape = []
-        for series_idx, (series, cutoffs) in enumerate(zip(x.x, x.cutoff_indexes)):
-            series = np.asarray(series, dtype=np.float32)
-            if series.ndim == 1:
-                series = series[:, None]
-            _, C = series.shape
-            per_series_shape.append((C, len(cutoffs)))
-            histories, layout = groups.setdefault(C, ([], []))
-            for cutoff_idx, cutoff in enumerate(cutoffs):
-                histories.append(series[:cutoff].T)  # (C, T_cutoff)
-                layout.append((series_idx, cutoff_idx))
-        return groups, per_series_shape
-
-    def _predict_group(self, histories, horizon):
-        """Left-pad same-C histories with NaN and predict in chunks."""
-        outputs = []
-        for start in range(0, len(histories), self.batch_size):
-            chunk = histories[start : start + self.batch_size]
-            T_max = max(h.shape[1] for h in chunk)
-            C = chunk[0].shape[0]
-            context = np.full((len(chunk), C, T_max), np.nan, dtype=np.float32)
-            for i, hist in enumerate(chunk):
-                context[i, :, T_max - hist.shape[1] :] = hist
-            with torch.no_grad():
-                out = self.model.predict(
-                    context,
-                    horizon=horizon,
-                    quantiles=self.quantile_levels,
-                )
-            outputs.append(out.quantiles.float().cpu().numpy())  # (b, C, H, Q)
-        return np.concatenate(outputs, axis=0)
-
-
-class Solver(BaseSolver):
+class Solver(BaseTSFMSolver):
     """T0 zero-shot forecasting solver.
 
     Parameters
     ----------
-    model_id : str
+    checkpoint : str
         Hugging Face model id of the T0 checkpoint.
-    batch_size : int
+    context_length : int or None
+        Keep only the most recent ``context_length`` steps of each
+        history; ``None`` keeps the full history, as TFC's GIFT-Eval
+        predictor does.
+    recommended_settings : bool
+        Enable the four ``predict`` adjustments TFC's published scores
+        use (``trim_leading_missing``, ``symmetric_averaging``,
+        ``clip_nonnegative``, ``snap_integers``). Each reads only the
+        series' own history.
+    inference_batch_size : int
         Maximum number of (series, cutoff) windows per forward pass.
     """
 
     name = "T0"
 
-    requirements = ["pip::tfc-t0"]
+    # 0.6.0 is the first release that reads the config fields t0-gamma
+    # needs; older releases load its weights and silently misuse them.
+    requirements = ["pip::tfc-t0[torch]>=0.6.0", "pip::einops"]
 
     parameters = {
-        "model_id": ["theforecastingcompany/t0-alpha"],
-        "batch_size": [256],
+        "checkpoint": ["theforecastingcompany/t0-gamma"],
+        "context_length": [None],
+        "recommended_settings": [True],
+        "inference_batch_size": [64],
     }
 
-    def skip(self, task, **kwargs):
-        if task not in SUPPORTED_TASKS:
-            return True, f"T0 solver does not support task={task!r}"
-        return False, None
+    @property
+    def supported_tasks(self):
+        return {"forecasting", "anomaly_detection"}
 
-    def set_objective(self, X_train, y_train, task, **meta):
-        self.task = task
-        self.X_train = X_train
-        self.y_train = y_train
-        self.meta = meta
+    @property
+    def model_id(self):
+        return self.checkpoint
 
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        if not hasattr(self, "_model") or self._loaded_model != self.model_id:
-            self._model = (
-                T0Forecaster.from_pretrained(self.model_id).to(device).eval()
+    def load_model(self, device, dtype):
+        # Kept in float32, as in the tfc-t0 examples (dtype is ignored).
+        return T0Forecaster.from_pretrained(self.checkpoint).to(device).eval()
+
+    @property
+    def quantile_levels(self):
+        # Within the trained range [0.1, 0.9]: interpolated, no tails.
+        return CANONICAL_QUANTILE_LEVELS
+
+    def forecast_batch(self, inputs, covariates, prediction_length):
+        # inputs: list of (T, C) tensors; batch_series expects (C, T)
+        contexts = [inp.T for inp in inputs]
+        if self.context_length is not None:
+            contexts = [c[:, -self.context_length :] for c in contexts]
+        context, mask, group_ids = batch_series(contexts)
+        with torch.inference_mode():
+            out = self.model.predict(
+                context,
+                horizon=prediction_length,
+                quantile_levels=self.quantile_levels,
+                mask=mask,
+                group_ids=group_ids,
+                trim_leading_missing=self.recommended_settings,
+                symmetric_averaging=self.recommended_settings,
+                clip_nonnegative=self.recommended_settings,
+                snap_integers=self.recommended_settings,
             )
-            self._loaded_model = self.model_id
-
-    def run(self, _):
-        self._adapter = _T0Forecaster(
-            self._model,
-            prediction_length=self.meta.get("prediction_length", 1),
-            batch_size=self.batch_size,
-        )
-
-    def get_result(self):
-        return {"model": self._adapter}
+        # out.quantiles: (sum C_i, H, Q), rows in input order
+        rows = out.quantiles.float().cpu().split([c.shape[0] for c in contexts])
+        return [rearrange(pred, "c h q -> h c q") for pred in rows]
