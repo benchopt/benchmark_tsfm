@@ -10,8 +10,16 @@ and per-dataset scores.
 import numpy as np
 import pandas as pd
 
-from benchmark_utils.elo import _elo_table, _find_anchor_idx, _pairwise_wins, _short
+from benchmark_utils.elo import _elo_table, _find_baseline, _short
 from benchmark_utils.metrics import is_higher_better
+
+
+def _pairwise_wins(mat: np.ndarray) -> np.ndarray:
+    """W[i, j] = # datasets where solver i beats j (lower is better), ties = 0.5."""
+    diff = mat[:, None, :] - mat[None, :, :]  # (k, k, N): mat[i] - mat[j]
+    W = (diff < 0).sum(axis=-1) + (diff == 0).sum(axis=-1) * 0.5
+    np.fill_diagonal(W, 0.0)
+    return W
 
 # key: (label, [(results column, label)], metrics relative to the baseline).
 # The first metric ranks the solvers. Direction comes from is_higher_better.
@@ -95,14 +103,14 @@ def relative_gmean(df, col):
     """Geometric mean of (solver / baseline) across datasets, by short name.
 
     For each dataset we divide every solver's ``col`` by the baseline's (Seasonal
-    Naive, see ``ANCHOR_PREFERENCES``) on that same dataset, then take the
+    Naive, see ``BASELINE_PREFERENCES``) on that same dataset, then take the
     geometric mean across datasets. Values < 1 = better than the baseline.
     """
     if col not in df.columns:
         return {}
     rows = df[["solver_name", "dataset_name", col]].dropna(subset=[col]).copy()
     rows["solver_name"] = rows["solver_name"].map(_short)
-    _, baseline = _find_anchor_idx(rows["solver_name"].unique().tolist())
+    baseline = _find_baseline(rows["solver_name"].unique().tolist())
     if baseline is None:
         # Fall back to plain mean if no naive baseline present
         return rows.groupby("solver_name")[col].mean().to_dict()
@@ -209,8 +217,7 @@ def _board(df, key, label, scores, metric_of, columns):
         columns=loss.index,
     )
     ranks = loss.rank(axis=0)
-    anchor_idx, _ = _find_anchor_idx(list(scores.index))
-    baseline = None if anchor_idx is None else scores.index[anchor_idx]
+    baseline = _find_baseline(list(scores.index))
     time = (
         df[df["dataset_name"].isin(scores.columns)]
         .groupby("solver_name")["time"]

@@ -9,7 +9,8 @@ from benchmark_utils.elo import (
     ELO_ANCHOR,
     N_BOOTSTRAP,
     _elo_table,
-    _find_anchor_idx,
+    _find_baseline,
+    _short,
 )
 from benchmark_utils.metrics import is_higher_better
 from benchmark_utils.plot_utils import elo_scores, pivot
@@ -82,7 +83,8 @@ class Plot(BasePlot):
         scores = pivot(df, objective_column)
         scores = scores.loc[:, scores.notna().all(axis=0)]
         if scores.shape[0] >= 2:
-            _, anchor_name = _find_anchor_idx(list(scores.index))
+            baseline = _find_baseline(list(scores.index))
+            anchor_name = _short(baseline) if baseline else None
 
         if anchor_name:
             anchor_desc = f"{anchor_name} = {ELO_ANCHOR:.0f}"
