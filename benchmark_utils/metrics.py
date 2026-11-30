@@ -386,6 +386,9 @@ def fev_sql(
     """Scaled Quantile Loss, fev-bench's primary metric: the quantile loss
     over the seasonal-naive scale, averaged over the quantile levels and
     aggregated as :func:`fev_mase`.
+
+    A median-only forecast scores as its copy on every level of the task:
+    over symmetric levels, ``|1{y <= q} - level|`` averages to 0.5 either way.
     """
     scales = _seasonal_naive_scales_per_window(
         series_list, cutoff_indexes, seasonality, nan_masks, lag1_fallback=False

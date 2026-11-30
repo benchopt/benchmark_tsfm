@@ -328,8 +328,9 @@ class Dataset(BaseDataset):
                 covariates=covariates,
             ),
             task=self.task,
-            # fev-bench's aggregation, next to the pooled one of GIFT-Eval.
-            metrics=[*FORECASTING_METRICS, "fev_sql", "fev_mase", "fev_wql"],
+            # fev-bench's aggregation, next to the pooled one of GIFT-Eval;
+            # its primary metric comes first, as benchopt's ``value``.
+            metrics=["fev_sql", "fev_mase", "fev_wql", *FORECASTING_METRICS],
             prediction_length=pred_len,
             freq=canonical_freq,
             seasonality=task["seasonality"],

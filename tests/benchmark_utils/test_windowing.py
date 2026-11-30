@@ -123,3 +123,25 @@ def test_nan_mask_follows_kept_series():
 
 def test_no_nan_mask_without_nan():
     assert "nan_mask" not in build_forecasting_data([_series(30)], prediction_length=10)
+
+
+def test_impute_nan_never_copies_a_held_out_target():
+    # Six missing history values, then a two-step horizon: the first
+    # held-out value must not leak into the training history.
+    series = np.array([[np.nan]] * 6 + [[7.0], [8.0]])
+    leaked = series.copy()
+    leaked[6] = 70.0
+    d = build_forecasting_data([series], prediction_length=2, min_context=0)
+    d_leaked = build_forecasting_data([leaked], prediction_length=2, min_context=0)
+    np.testing.assert_array_equal(d["X_train"][0], d_leaked["X_train"][0])
+    np.testing.assert_array_equal(d["X_train"][0], np.zeros((6, 1)))
+
+
+def test_impute_nan_flat_fills_from_the_history():
+    series = np.array([[np.nan], [2.0], [np.nan], [4.0]])
+    np.testing.assert_allclose(
+        impute_nan(series, history_end=2), [[2.0], [2.0], [2.0], [4.0]]
+    )
+    np.testing.assert_allclose(
+        impute_nan(series, history_end=1), [[0.0], [2.0], [2.0], [4.0]]
+    )

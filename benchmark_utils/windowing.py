@@ -25,15 +25,21 @@ from benchmark_utils.covariates import Covariates
 MIN_CONTEXT = 6
 
 
-def impute_nan(series: np.ndarray) -> np.ndarray:
+def impute_nan(series: np.ndarray, history_end: int | None = None) -> np.ndarray:
     """Impute NaN targets as gluonts LastValueImputation, used by the
     official GIFT-Eval notebooks: forward-fill each channel, flat-fill
     leading NaNs with the first valid value, 0.0 for all-NaN channels.
+
+    Forward-filling is causal, flat-filling is not: leading NaNs take the
+    first valid value only when it lies before ``history_end``, else 0.0,
+    so that no held-out target is copied into a history.
 
     Parameters
     ----------
     series : np.ndarray (T, C)
         One series, time first.
+    history_end : int or None
+        Index of the earliest evaluation cutoff; the whole series if None.
 
     Returns
     -------
@@ -54,7 +60,8 @@ def impute_nan(series: np.ndarray) -> np.ndarray:
         np.maximum.accumulate(idx, out=idx)
         col[nan] = col[idx[nan]]
         first = int(np.argmax(~nan))
-        col[:first] = col[first]
+        observed = history_end is None or first < history_end
+        col[:first] = col[first] if observed else 0.0
     return series
 
 
@@ -195,7 +202,11 @@ def build_forecasting_data(
         if ts.shape[0] >= prediction_length + min_context
     ]
     nan_mask = [np.isnan(series_list[i]) for i in kept]
-    full_series = [impute_nan(series_list[i]) for i in kept]
+    # Every cutoff lies at or after the start of the test span.
+    full_series = [
+        impute_nan(series_list[i], max(1, series_list[i].shape[0] - test_len))
+        for i in kept
+    ]
     X_train = [ts[: max(1, ts.shape[0] - test_len)] for ts in full_series]
 
     if not full_series:
