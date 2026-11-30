@@ -1,7 +1,6 @@
 # Package dependencies have a single source of truth: the ``requirements``
 # attribute of ``objective.py``, ``datasets/*.py``, ``solvers/*.py`` and
-# ``plots/*.py``. Do not repeat them here; outside of benchopt, install them
-# with ``scripts/list_requirements.py`` (see its docstring).
+# ``plots/*.py``, installed with ``benchopt install``. Do not repeat them here.
 [dependency-groups]
 dev = [
     # TODO: switch to "benchopt>=1.10.1" once released on PyPI; objective.py
@@ -9,11 +8,6 @@ dev = [
     "benchopt @ git+https://github.com/benchopt/benchopt.git",
     "pytest",
 ]
-
-[tool.uv.pip]
-# Otherwise uv may pick a numba prerelease (no upper numpy bound) to satisfy
-# the newest numpy, which breaks aeon's numba code.
-prerelease = "disallow"
 
 [tool.ruff]
 line-length = 88

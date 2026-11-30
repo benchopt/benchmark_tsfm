@@ -25,20 +25,24 @@ jobs:
       linter: ruff
   test_suite:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        # Login shell, so the conda env below is active (benchopt install
+        # needs one).
+        shell: bash -el {0}
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: conda-incubator/setup-miniconda@v4
         with:
+          miniforge-version: latest
           python-version: "3.14"
+          activate-environment: test
       - name: Install test dependencies
-        # Requirements come from the components exercised by tests/ (single
-        # source of truth); ``--group`` needs pip >= 25.1.
+        # benchopt installs the ``requirements`` of the objective and of the
+        # solvers exercised by tests/ (the single source of truth).
         run: |
-          python scripts/list_requirements.py objective.py \
-            solvers/chronos2.py solvers/timestral.py solvers/tabicl.py \
-            > "$RUNNER_TEMP/requirements.txt"
-          python -m pip install -U pip
-          pip install --group dev -r "$RUNNER_TEMP/requirements.txt"
+          pip install --group dev
+          benchopt install . -s Chronos2 -s Timestral -s TabICL-v2 -y
       - name: Run all pytest tests
         # ``python -m pytest`` (not the bare ``pytest`` script) puts the repo
         # root on sys.path, so ``import benchmark_utils`` resolves to the real
