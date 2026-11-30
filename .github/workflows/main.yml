@@ -35,7 +35,7 @@ jobs:
       - uses: conda-incubator/setup-miniconda@v4
         with:
           miniforge-version: latest
-          python-version: "3.14"
+          python-version: "3.13"
           activate-environment: test
       - name: Install test dependencies
         # benchopt installs the ``requirements`` of the objective and of the
