@@ -13,12 +13,15 @@ The scripts share the benchmark's `.venv`:
 
 ```bash
 uv venv --python 3.12 .venv
-VIRTUAL_ENV=$PWD/.venv uv pip install -U --group scripts
+python scripts/list_requirements.py plots/plot_cd_grid.py > .venv/requirements.txt
+VIRTUAL_ENV=$PWD/.venv uv pip install -U --group dev -r .venv/requirements.txt
 ```
 
-The `scripts` dependency group is defined in `pyproject.toml`.
-`scikit-posthocs` (and its `statsmodels` / `seaborn` deps) is only required by
-`plot_cd_grid.py`; the FEV importer needs nothing beyond `numpy` / `pandas`.
+`list_requirements.py` prints the `requirements` declared by the given
+benchmark components (all of them by default), so dependencies are only ever
+defined in those files. `scikit-posthocs` (and its `statsmodels` / `seaborn`
+deps) is only required by `plot_cd_grid.py`; the FEV importer needs nothing
+beyond `numpy` / `pandas`, which come with benchopt.
 
 ---
 

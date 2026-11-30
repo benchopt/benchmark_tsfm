@@ -36,12 +36,13 @@ Use ``benchopt run -h`` for more details about these options, or visit https://b
 Development
 -----------
 
-Each objective, dataset and solver declares its own ``requirements``, installed by ``benchopt install``.
-Dependencies for the test suite and the helper scripts are dependency groups in ``pyproject.toml``:
+Dependencies are declared only in the ``requirements`` attribute of the objective, datasets, solvers and plots, which ``benchopt install`` reads.
+Outside of benchopt, ``scripts/list_requirements.py`` exports them, e.g. for the test suite:
 
 .. code-block::
 
-   $ pip install --group test   # requires pip >= 25.1
+   $ python scripts/list_requirements.py > requirements.txt   # all components
+   $ pip install --group dev -r requirements.txt              # requires pip >= 25.1
    $ python -m pytest
 
 .. |Build Status| image:: https://github.com/benchopt/benchmark_tsfm/workflows/Tests/badge.svg

@@ -31,10 +31,14 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install test dependencies
-        # Dependency groups are defined in pyproject.toml (needs pip >= 25.1).
+        # Requirements come from the components exercised by tests/ (single
+        # source of truth); ``--group`` needs pip >= 25.1.
         run: |
+          python scripts/list_requirements.py objective.py \
+            solvers/chronos2.py solvers/timestral.py solvers/tabicl.py \
+            > "$RUNNER_TEMP/requirements.txt"
           python -m pip install -U pip
-          pip install --group test
+          pip install --group dev -r "$RUNNER_TEMP/requirements.txt"
       - name: Run all pytest tests
         # ``python -m pytest`` (not the bare ``pytest`` script) puts the repo
         # root on sys.path, so ``import benchmark_utils`` resolves to the real
