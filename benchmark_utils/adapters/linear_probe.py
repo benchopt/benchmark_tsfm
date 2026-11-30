@@ -29,8 +29,7 @@ class LinearProbeAdapter(BaseTSFMAdapter):
     task : {"classification", "anomaly_detection"}
     n_classes : int, required when task == "classification"
     penalty: str
-        Regularization type for logistic regression.
-        Options are "l1", "l2" and "elasticnet".
+        Regularization type for logistic regression: "l1" or "l2".
     C: float
         Regularization strength for the logistic regression.
     alpha: float
@@ -90,7 +89,7 @@ class LinearProbeAdapter(BaseTSFMAdapter):
                     self._head = make_pipeline(
                         StandardScaler(),
                         LogisticRegression(
-                            penalty=self.penalty,
+                            l1_ratio={"l1": 1.0, "l2": 0.0}[self.penalty],
                             C=self.C,
                             random_state=42,
                         ),

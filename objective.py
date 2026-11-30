@@ -66,7 +66,7 @@ class Objective(BaseObjective):
 
     # Shared requirements across ALL solvers — solvers declare model-specific
     # extras in their own ``requirements`` list.
-    requirements = ["pip::scikit-learn", "pip::aeon>=1.0"]
+    requirements = ["pip::scikit-learn>=1.8", "pip::aeon>=1.0"]
 
     sampling_strategy = "run_once"
 
