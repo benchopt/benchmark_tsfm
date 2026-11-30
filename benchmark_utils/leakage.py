@@ -76,13 +76,14 @@ def _perturb_future(
     *adds*, or *scales by* the future — there is no perturbation a
     non-degenerate model could be invariant to by coincidence.
     """
-    out = np.array(series, dtype=np.float64, copy=True)
+    out = np.array(series, copy=True)
     future_shape = out[cut:].shape
     # Scale relative to the history so the perturbation dominates any
     # plausible signal the model might be reading, then shift far off.
     hist = out[:cut]
     scale = 10.0 * (float(np.nanstd(hist)) + 1.0) if hist.size else 100.0
-    out[cut:] = rng.standard_normal(future_shape) * scale + 1e4
+    perturbed = rng.standard_normal(future_shape) * scale + 1e4
+    out[cut:] = perturbed.astype(out.dtype, copy=False)
     return out
 
 
@@ -94,6 +95,7 @@ def detect_forecast_leakage(
     atol: float = 1e-6,
     seed: int = 0,
     max_series: Optional[int] = None,
+    baseline: Optional[ForecastOutput] = None,
 ) -> LeakageReport:
     """Probe a fitted forecasting adapter for target leakage.
 
@@ -119,6 +121,9 @@ def detect_forecast_leakage(
     max_series : int or None
         If given, only the first ``max_series`` series are probed — useful
         for a cheap in-loop check on large test sets.
+    baseline : ForecastOutput or None
+        The adapter's forecast on ``forecast_input``, when already computed.
+        It saves one ``predict`` call.
 
     Returns
     -------
@@ -157,7 +162,8 @@ def detect_forecast_leakage(
             n_series_skipped=skipped,
         )
 
-    baseline = adapter.predict(forecast_input)
+    if baseline is None:
+        baseline = adapter.predict(forecast_input)
     perturbed = adapter.predict(
         ForecastInput(
             x=perturbed_x,

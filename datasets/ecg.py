@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 from benchopt import BaseDataset
 
-from benchmark_utils.download import fetch_tsb_uad, load_data_tsb_uad
+from benchmark_utils.download_pooch import fetch_tsb_uad, load_data_tsb_uad
 from benchmark_utils.metrics import AD_METRICS
 
 
@@ -62,6 +62,8 @@ class Dataset(BaseDataset):
     """
 
     name = "ECG"
+    # Read by the solvers' skip without loading the data.
+    task = "anomaly_detection"
 
     requirements = ["pip::pooch", "pip::tqdm"]
 
@@ -92,6 +94,6 @@ class Dataset(BaseDataset):
             y_train=None,
             X_test=X_test,
             y_test=y_test,
-            task="anomaly_detection",
+            task=self.task,
             metrics=list(AD_METRICS.keys()),
         )

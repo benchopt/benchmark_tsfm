@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import io
 import math
-import re
 import sys
 from pathlib import Path
 
@@ -40,10 +39,6 @@ from scipy.stats import friedmanchisquare, rankdata, studentized_range
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from benchmark_utils.metrics import is_higher_better  # noqa: E402
-
-
-def short_solver(name: str) -> str:
-    return re.sub(r"\[.*?\]$", "", str(name)).strip()
 
 
 def discover_metrics(df: pd.DataFrame) -> list[str]:
@@ -209,7 +204,6 @@ def _cd_global(df: pd.DataFrame, ax: plt.Axes, alpha: float = 0.05) -> str:
     k, n_blocks = stacked.shape
 
     mean_ranks = stacked.mean(axis=1)
-    mean_ranks.index = [short_solver(s) for s in mean_ranks.index]
 
     # Friedman on the stacked ranks. friedmanchisquare ranks within each
     # block; since we already supplied per-block ranks, the re-ranking is a
@@ -319,8 +313,7 @@ def cd_for_metric(
         [rankdata(rank_mat[c].values, method="average") for c in rank_mat.columns]
     ).T
     ranks_df = pd.DataFrame(ranks_arr, index=mat.index, columns=mat.columns)
-    mean_ranks = ranks_df.mean(axis=1).rename(short_solver)
-    mean_ranks.index = [short_solver(s) for s in mean_ranks.index]
+    mean_ranks = ranks_df.mean(axis=1)
 
     # Friedman test
     chi2, pval = friedmanchisquare(*[mat.iloc[i].values for i in range(k)])
@@ -486,6 +479,17 @@ def _fig_to_array(fig) -> np.ndarray:
     return np.asarray(img, dtype=np.float32) / 255.0
 
 
+def _get_objective_cols(df):
+    # Every ``objective_*`` metric column, plus the synthetic "global" entry.
+    objective_cols = [
+        c
+        for c in df.columns
+        if c.startswith("objective_")
+        and c not in ("objective_name", "objective_full_name")
+    ]
+    return objective_cols + [GLOBAL_KEY]
+
+
 class Plot(BasePlot):
     """Critical Difference Diagram as a benchopt-native custom plot.
 
@@ -498,30 +502,13 @@ class Plot(BasePlot):
 
     name = "Critical Difference Diagram"
     type = "image"
+    requirements = ["pip::scikit-posthocs"]
     options = {
-        "objective_column": ...,
+        "objective_column": _get_objective_cols,
     }
 
-    def _get_all_plots(self, df):
-        # Let benchopt do the standard ``...`` expansion first, then append
-        # a synthetic "global" objective_column that the dropdown can select.
-        # Both the options list (read by the HTML sidebar) and the plots dict
-        # (looked up by `<plot_name>_<value>`) get the extra entry.
-        plots, options = super()._get_all_plots(df)
-        opts = list(options.get("objective_column", []))
-        if GLOBAL_KEY in opts:
-            return plots, options
-        opts.append(GLOBAL_KEY)
-        options["objective_column"] = opts
-
-        data = self.get_metadata(df, objective_column=GLOBAL_KEY)
-        data["type"] = self.type
-        data["data"] = self.plot(df, objective_column=GLOBAL_KEY)
-        key = "_".join([self._get_name(), GLOBAL_KEY])
-        plots[key] = data
-        return plots, options
-
     def plot(self, df, objective_column):
+        # benchopt shortens ``solver_name``, keeping the parameters that vary.
         fig, ax = plt.subplots(figsize=(10, 5))
         cd_for_metric(df, objective_column, ax)
         return [{"image": _fig_to_array(fig), "label": objective_column}]

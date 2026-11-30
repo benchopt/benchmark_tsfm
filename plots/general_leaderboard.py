@@ -10,23 +10,17 @@ All Elos use Bradley-Terry MLE + 200-round bootstrap 95% CI.
 
 from __future__ import annotations
 
-import os
-import sys
-
-# elo.py lives in the same plots/ directory; add it to sys.path so we can
-# import its shared helpers without duplicating code.
-sys.path.insert(0, os.path.dirname(__file__))
 import numpy as np
 import pandas as pd
 from benchopt import BasePlot
-from elo import (  # noqa: E402
-    ANCHOR_PREFERENCES,
+from benchmark_utils.elo import (
     ELO_ANCHOR,
     N_BOOTSTRAP,
     _elo_table,
+    _find_baseline,
     _short,
-    is_higher_better,
 )
+from benchmark_utils.metrics import is_higher_better
 
 # Task → results column used for that task's Elo and metric cell. Direction
 # comes from is_higher_better — never hardcoded here.
@@ -141,15 +135,7 @@ def _relative_wql_gmean(df: pd.DataFrame, col: str) -> dict[str, float]:
     rows["solver_name"] = rows["solver_name"].map(_short)
 
     # Find the seasonal naive row name (short)
-    all_solvers = rows["solver_name"].unique().tolist()
-    baseline = None
-    for needle in ANCHOR_PREFERENCES:
-        for s in all_solvers:
-            if needle in s.lower():
-                baseline = s
-                break
-        if baseline:
-            break
+    baseline = _find_baseline(rows["solver_name"].unique().tolist())
     if baseline is None:
         # Fall back to plain mean if no naive baseline present
         return rows.groupby("solver_name")[col].mean().to_dict()
