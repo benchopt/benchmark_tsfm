@@ -44,6 +44,7 @@ def test_build_leaderboard():
     assert len(boards["overall"]["datasets"]) == 6
     # ClfOnly did not run every task: it is only ranked on its own.
     assert "ClfOnly" not in [m["name"] for m in boards["overall"]["models"]]
+    assert (leaderboard["n_models"], leaderboard["n_datasets"]) == (4, 6)
 
     for board in boards.values():
         names = [m["name"] for m in board["models"]]
@@ -81,3 +82,14 @@ def test_leaderboard_rows():
     assert leaderboard_rows(_results(), "anomaly_detection")[0][0] == (
         "(no anomaly detection data)"
     )
+
+
+def test_failed_run_scores_zero():
+    df = _results()
+    failed = (df["solver_name"] == "Best") & (df["dataset_name"] == "C1")
+    board = {b["key"]: b for b in build_leaderboard(df[~failed])["boards"]}
+    clf = board["classification"]
+    # The failed dataset is kept, with the worst score for Best.
+    assert len(clf["datasets"]) == 3
+    best = next(m for m in clf["models"] if m["name"] == "Best")
+    assert best["scores"][[d["name"] for d in clf["datasets"]].index("C1")] == 0

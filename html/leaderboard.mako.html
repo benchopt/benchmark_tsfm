@@ -570,7 +570,7 @@ function renderScores() {
       style: 'background: color-mix(in oklab, var(--accent) '
         + Math.round(((n - m.ranks[j]) / (n - 1)) * 30) + '%, transparent)',
       title: m.name + ': rank ' + m.ranks[j] + ' of ' + n,
-    }, v.toFixed(3)))));
+    }, v === null ? 'failed' : v.toFixed(3)))));
   byId('scores').replaceChildren(el('thead', {}, head), el('tbody', {}, rows));
 }
 

@@ -16,8 +16,8 @@ from benchmark_utils.metrics import is_higher_better
 
 def _pairwise_wins(mat: np.ndarray) -> np.ndarray:
     """W[i, j] = # datasets where solver i beats j (lower is better), ties = 0.5."""
-    diff = mat[:, None, :] - mat[None, :, :]  # (k, k, N): mat[i] - mat[j]
-    W = (diff < 0).sum(axis=-1) + (diff == 0).sum(axis=-1) * 0.5
+    a, b = mat[:, None, :], mat[None, :, :]  # (k, k, N)
+    W = (a < b).sum(axis=-1) + (a == b).sum(axis=-1) * 0.5
     np.fill_diagonal(W, 0.0)
     return W
 
@@ -176,7 +176,7 @@ def leaderboard_rows(df, key):
 
 
 def _num(x, digits=4):
-    return None if pd.isna(x) else round(float(x), digits)
+    return None if pd.isna(x) or np.isinf(x) else round(float(x), digits)
 
 
 def _aggregate(values, baseline):
@@ -200,7 +200,7 @@ def _board(df, key, label, scores, metric_of, columns):
         Metric columns of the leaderboard, each aggregated over ``datasets``.
     """
     # All-tied datasets carry no information on the ranking.
-    scores = scores.loc[:, scores.var() > 0]
+    scores = scores.loc[:, scores.nunique() > 1]
     n_solvers, n_datasets = scores.shape
     if n_solvers < 2 or n_datasets < 2:
         return None
@@ -218,11 +218,11 @@ def _board(df, key, label, scores, metric_of, columns):
     )
     ranks = loss.rank(axis=0)
     baseline = _find_baseline(list(scores.index))
-    time = (
-        df[df["dataset_name"].isin(scores.columns)]
-        .groupby("solver_name")["time"]
-        .median()
-    )
+    run = df[df["dataset_name"].isin(scores.columns)]
+    predict = run.get("objective_predict_time", 0)
+    time = (run["time"] + pd.Series(predict, index=run.index).fillna(0)).groupby(
+        run["solver_name"]
+    ).median()
     metrics = [
         _aggregate(
             pivot(df, col).reindex(index=scores.index, columns=datasets),
@@ -268,8 +268,9 @@ def _task_board(df, key):
     primary, primary_label = metrics[0]
     if primary not in df or df[primary].isna().all():
         return None, None, None
-    # Elo needs complete games: keep the datasets every solver ran on.
-    scores = pivot(df, primary).dropna(axis=1, how="any")
+    # A solver that failed on a dataset of the task gets the worst score there:
+    # 0 if higher is better, an infinite error otherwise.
+    scores = pivot(df, primary).fillna(-np.inf if is_higher_better(primary) else np.inf)
     # Per dataset, the raw metric is shown: drop the "r" of "relative".
     raw_label = primary_label[1:] if relative else primary_label
     metric_of = {d: (primary, raw_label) for d in scores.columns}
