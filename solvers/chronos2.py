@@ -41,7 +41,7 @@ class Solver(BaseTSFMSolver):
 
     name = "Chronos2"
 
-    requirements = ["pip::chronos-forecasting>=2.2,<3", "pip::einops"]
+    requirements = ["pip::chronos-forecasting>=2.2", "pip::einops"]
 
     parameters = {
         "model_size": ["small"],

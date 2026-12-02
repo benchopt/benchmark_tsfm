@@ -65,7 +65,7 @@ class Dataset(BaseDataset):
     # Read by the solvers' skip without loading the data.
     task = "anomaly_detection"
 
-    requirements = ["pip::pooch", "tqdm"]
+    requirements = ["pip::pooch", "pip::tqdm"]
 
     parameters = {
         "record_ids": [
