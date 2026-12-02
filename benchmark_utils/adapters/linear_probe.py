@@ -89,7 +89,7 @@ class LinearProbeAdapter(BaseTSFMAdapter):
                     self._head = make_pipeline(
                         StandardScaler(),
                         LogisticRegression(
-                            l1_ratio={"l1": 1.0, "l2": 0.0}[self.penalty],
+                            l1_ratio=1 if self.penalty == 'l1' else 0,
                             C=self.C,
                             random_state=42,
                         ),
