@@ -50,9 +50,7 @@ def _point_from_forecast(forecast: ForecastOutput) -> np.ndarray:
     return quants.mean(axis=-1)
 
 
-def _seasonal_naive_scale(
-    y_train: Iterable[np.ndarray], seasonality: int
-) -> float:
+def _seasonal_naive_scale(y_train: Iterable[np.ndarray], seasonality: int) -> float:
     """MAE of the seasonal-naive forecast on training series. Used by MASE."""
     scales = []
     for ts in y_train:
@@ -197,9 +195,7 @@ def mase(
     return float(np.mean(err) / scale)
 
 
-def _masked_mean(
-    values: np.ndarray, valid_mask: np.ndarray | None
-) -> float:
+def _masked_mean(values: np.ndarray, valid_mask: np.ndarray | None) -> float:
     if valid_mask is None:
         return float(np.mean(values))
     return float(np.mean(values[valid_mask]))
@@ -721,7 +717,12 @@ EVENT_METRICS = {
     "map_iou": map_iou,
 }
 
-ALL_METRICS = {**FORECASTING_METRICS, **CLASSIFICATION_METRICS, **AD_METRICS}
+ALL_METRICS = {
+    **FORECASTING_METRICS,
+    **CLASSIFICATION_METRICS,
+    **AD_METRICS,
+    **EVENT_METRICS,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -741,6 +742,7 @@ HIGHER_IS_BETTER = frozenset(
         "auc_roc",
         "auc_pr",
         "f1_pa",  # anomaly detection
+        "map_iou",  # event detection
     }
 )
 

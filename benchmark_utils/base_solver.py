@@ -149,90 +149,111 @@ class _WindowedForecastAdapter(BaseTSFMAdapter):
         return ForecastOutput(quantiles=per_series, quantile_levels=(0.5,))
 
 
-class _TimeEmbedEventAdapter(BaseTSFMAdapter):
-    """Event detection via temporal embeddings + per-position logistic regression.
+def _events_to_labels(events: np.ndarray, n_positions: int) -> np.ndarray:
+    """Rasterise event boxes onto a grid of ``n_positions`` cells.
 
-    The temporal embedding may be at a coarser stride than the original
-    series; it is resampled back to the original length T via nearest-
-    neighbour indexing before fitting and scoring.
+    ``events`` is ``(N, 2+K)`` with rows ``[start_norm, width_norm, *one_hot]``.
+    Returns ``(n_positions,)`` int labels: 0 is background, ``k + 1`` is class k.
     """
+    labels = np.zeros(n_positions, dtype=np.int64)
+    for row in np.asarray(events):
+        lo = int(round(row[0] * n_positions))
+        hi = max(lo + 1, int(round((row[0] + row[1]) * n_positions)))
+        labels[lo:hi] = np.argmax(row[2:]) + 1
+    return labels
+
+
+def _labels_to_events(proba: np.ndarray) -> np.ndarray:
+    """Turn per-position class probabilities ``(P, 1+K)`` into event boxes.
+
+    Column 0 is background. Each maximal run of positions whose argmax is the
+    same class ``k > 0`` becomes one ``[start_norm, width_norm, *scores]`` row,
+    where the scores are the run's mean class probabilities.
+    """
+    n_pos, n_cols = proba.shape
+    pred = proba.argmax(axis=1)
+    bounds = np.flatnonzero(np.diff(pred)) + 1
+    starts = np.concatenate([[0], bounds])
+    ends = np.concatenate([bounds, [n_pos]])
+    rows = [
+        [s / n_pos, (e - s) / n_pos, *proba[s:e, 1:].mean(axis=0)]
+        for s, e in zip(starts, ends)
+        if pred[s] != 0
+    ]
+    return np.asarray(rows, dtype=np.float32).reshape(-1, n_cols + 1)
+
+
+class _PerPositionEventAdapter(BaseTSFMAdapter):
+    """Event detection via per-position features + logistic regression.
+
+    Subclasses map a ``(T, C)`` series to ``(P, D)`` features on a grid of P
+    positions (P is model-determined). Event boxes use normalised coordinates,
+    so the training boxes are rasterised onto that grid to fit the head, and
+    the head's per-position predictions are turned back into boxes.
+    """
+
+    # Long recordings (e.g. MITDB) yield millions of positions: subsample.
+    max_train_positions = 100_000
 
     def __init__(self, solver: "BaseTSFMSolver") -> None:
         self.solver = solver
 
-    def _align(self, emb: np.ndarray, T: int) -> np.ndarray:
-        """Resample emb (T', D) to length T via nearest-neighbour indices."""
-        T_prime = emb.shape[0]
-        if T_prime == T:
-            return emb
-        idx = np.round(np.linspace(0, T_prime - 1, T)).astype(int)
-        return emb[idx]
+    def _features(self, series: np.ndarray) -> np.ndarray:
+        raise NotImplementedError
 
     def fit(
         self, X_train: Sequence[np.ndarray], y_train: Sequence[np.ndarray]
-    ) -> "_TimeEmbedEventAdapter":
-        series_list = [np.asarray(s, dtype=np.float32) for s in X_train]
-        time_embs = self.solver.time_embed(series_list)  # list of (T'_i, D)
-        embs_all, labels_all = [], []
-        for emb, labels in zip(time_embs, y_train):
-            T = len(labels)
-            embs_all.append(self._align(emb, T))
-            labels_all.append(np.asarray(labels))
-        X = np.concatenate(embs_all, axis=0)  # (sum T_i, D)
-        y = np.concatenate(labels_all, axis=0)  # (sum T_i,)
+    ) -> "_PerPositionEventAdapter":
+        self._n_classes = np.asarray(y_train[0]).shape[1] - 2
+        cap = max(1, self.max_train_positions // len(X_train))
+        rng = np.random.default_rng(0)
+        feats, labels = [], []
+        for series, events in zip(X_train, y_train):
+            f = self._features(np.asarray(series, dtype=np.float32))  # (P, D)
+            lab = _events_to_labels(events, len(f))  # (P,)
+            if len(f) > cap:
+                idx = rng.choice(len(f), cap, replace=False)
+                f, lab = f[idx], lab[idx]
+            feats.append(f)
+            labels.append(lab)
+        X, y = np.concatenate(feats), np.concatenate(labels)
         self._head = LogisticRegression(max_iter=1000).fit(X, y)
         return self
 
     def predict(self, x: np.ndarray) -> np.ndarray:
-        # x: (T, C) → scores: (T,) probabilities of the positive class
-        x = np.asarray(x, dtype=np.float32)
-        T = x.shape[0]
-        emb = self.solver.time_embed([x])[0]  # (T', D)
-        return self._head.predict_proba(self._align(emb, T))[:, 1]
+        # x: (T, C) → events: (N, 2+K) rows [start_norm, width_norm, *scores]
+        f = self._features(np.asarray(x, dtype=np.float32))  # (P, D)
+        proba = np.zeros((len(f), self._n_classes + 1))
+        proba[:, self._head.classes_] = self._head.predict_proba(f)
+        return _labels_to_events(proba)
 
 
-class _WindowedEventAdapter(BaseTSFMAdapter):
-    """Event detection via causal windowed embedding + per-position logistic regression.
+class _TimeEmbedEventAdapter(_PerPositionEventAdapter):
+    """Per-position features from the solver's temporal embedding."""
 
-    At each timestep, a window of size ``window_size`` ending at that
-    position is embedded. Positions near the start of the series are zero-
-    padded so that every timestep receives a score.
+    def _features(self, series: np.ndarray) -> np.ndarray:
+        return self.solver.time_embed([series])[0]  # (T', D)
+
+
+class _WindowedEventAdapter(_PerPositionEventAdapter):
+    """Per-timestep features from a causal window embedded at every position.
+
+    Positions near the start of the series are zero-padded so that every
+    timestep receives a score.
     """
 
     def __init__(self, solver: "BaseTSFMSolver", window_size: int) -> None:
-        self.solver = solver
+        super().__init__(solver)
         self.window_size = window_size
 
-    def _causal_windows(self, series: np.ndarray) -> list[np.ndarray]:
-        """One zero-padded causal window per timestep."""
+    def _features(self, series: np.ndarray) -> np.ndarray:
+        if series.ndim == 1:
+            series = series[:, None]
         T, C = series.shape
         padded = np.zeros((self.window_size - 1 + T, C), dtype=np.float32)
         padded[self.window_size - 1 :] = series
-        return [padded[t : t + self.window_size] for t in range(T)]
-
-    def fit(
-        self, X_train: Sequence[np.ndarray], y_train: Sequence[np.ndarray]
-    ) -> "_WindowedEventAdapter":
-        all_windows, all_labels = [], []
-        for series, labels in zip(X_train, y_train):
-            series = np.asarray(series, dtype=np.float32)
-            if series.ndim == 1:
-                series = series[:, None]
-            for window, label in zip(self._causal_windows(series), labels):
-                all_windows.append(window)
-                all_labels.append(label)
-
-        embs = self.solver.embed(all_windows)  # (N, D)
-        self._head = LogisticRegression(max_iter=1000).fit(embs, np.array(all_labels))
-        return self
-
-    def predict(self, x: np.ndarray) -> np.ndarray:
-        # x: (T, C) → scores: (T,) probabilities of the positive class
-        x = np.asarray(x, dtype=np.float32)
-        if x.ndim == 1:
-            x = x[:, None]
-        embs = self.solver.embed(self._causal_windows(x))  # (T, D)
-        return self._head.predict_proba(embs)[:, 1]  # (T,)
+        windows = [padded[t : t + self.window_size] for t in range(T)]
+        return self.solver.embed(windows)  # (T, D)
 
 
 # ---------------------------------------------------------------------------

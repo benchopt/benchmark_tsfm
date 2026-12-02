@@ -4,8 +4,10 @@ Directly supports:
   - forecasting : zero-shot point forecast via ``MOMENTPipeline.forecast``
 
 Additionally provides:
-  - ``embed_batch``: pooled patch embeddings for classification via the
+  - ``time_embed_batch``: per-patch embeddings, for event detection via the
     default adaptation strategies.
+  - ``embed_batch``: the same embeddings pooled over time, for
+    classification via the default adaptation strategies.
 
 Model loading is done in ``set_objective`` (untimed).
 
@@ -24,7 +26,8 @@ from benchmark_utils.base_solver import BaseTSFMSolver
 class Solver(BaseTSFMSolver):
     """Moment foundation model solver.
 
-    Supports forecasting (zero-shot) and classification (linear probe).
+    Supports forecasting (zero-shot), classification (linear probe) and
+    event detection (per-patch linear probe).
     """
 
     name = "Moment"
@@ -34,6 +37,9 @@ class Solver(BaseTSFMSolver):
     ]
 
     sampling_strategy = "run_once"
+
+    # Number of 512-step windows per forward pass in time_embed_batch.
+    EMBED_BATCH_SIZE = 32
 
     parameters = {
         "checkpoint": ["AutonLab/MOMENT-1-large"],
@@ -51,7 +57,7 @@ class Solver(BaseTSFMSolver):
 
     @property
     def supported_tasks(self):
-        return {"forecasting", "classification"}
+        return {"forecasting", "classification", "event_detection"}
 
     @property
     def model_id(self):
@@ -107,21 +113,40 @@ class Solver(BaseTSFMSolver):
 
     def embed_batch(self, inputs):
         pooler = POOLERS[self.pooler]()
-        device = next(self.model.parameters()).device
         results = []
-        for inp in inputs:
-            # inp: (T, C) — Moment expects (1, C, T)
-            x_enc = inp.float().T.unsqueeze(0).to(device)  # (1, C, T)
-
-            with torch.no_grad():
-                outputs = self.model.embed(x_enc=x_enc, reduction="none")
-                emb = outputs.embeddings  # (1, C, n_patches, D)
-
-            if isinstance(emb, torch.Tensor):
-                emb = emb.cpu().numpy()
-
-            # (1, C, n_patches, D) → (1, n_patches, C, D) to match pooler convention
-            emb_4d = emb.transpose(0, 2, 1, 3)
+        for inp, emb in zip(inputs, self.time_embed_batch(inputs)):
+            # (T', C*D) → (1, T', C, D) to match pooler convention
+            emb_4d = emb.reshape(1, emb.shape[0], inp.shape[1], -1).numpy()
             pooled = pooler.pool(emb_4d)  # (1, C, D)
             results.append(torch.from_numpy(pooled[0].reshape(-1).astype(np.float32)))
+        return results
+
+    def time_embed_batch(self, inputs):
+        # MOMENT-1 is pretrained on 512-step windows (64 patches), so each
+        # series is left-padded (masked out) to a multiple of 512 and cut
+        # into windows that are embedded independently. Fully padded patches
+        # are dropped again, giving one embedding per patch of the series.
+        device = next(self.model.parameters()).device
+        patch_len = self.model.patch_len
+        context = 64 * patch_len
+        results = []
+        for inp in inputs:
+            T, C = inp.shape
+            pad = (-T) % context
+            x = torch.nn.functional.pad(inp.float().T, (pad, 0))  # (C, pad + T)
+            windows = x.reshape(C, -1, context).transpose(0, 1).contiguous()
+            mask = torch.ones(windows.shape[0], context)  # (W, context)
+            mask[0, :pad] = 0.0
+            embs = []
+            for i in range(0, len(windows), self.EMBED_BATCH_SIZE):
+                with torch.no_grad():
+                    outputs = self.model.embed(
+                        x_enc=windows[i : i + self.EMBED_BATCH_SIZE].to(device),
+                        input_mask=mask[i : i + self.EMBED_BATCH_SIZE].to(device),
+                        reduction="none",
+                    )
+                embs.append(outputs.embeddings.float().cpu())  # (B, C, 64, D)
+            # (W, C, 64, D) → (W * 64, C * D), then drop the padded patches
+            emb = torch.cat(embs).permute(0, 2, 1, 3).reshape(-1, C * embs[0].shape[-1])
+            results.append(emb[pad // patch_len :])
         return results
