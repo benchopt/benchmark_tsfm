@@ -68,10 +68,8 @@ def impute_nan(series: np.ndarray, history_end: int | None = None) -> np.ndarray
 def windows_by_distance_to_end(
     series_list: List[np.ndarray], cutoff_indexes: List[List[int]]
 ) -> List[np.ndarray]:
-    """Group the evaluation windows by their distance to the series end.
-
-    Windows at the same distance form one fev-bench evaluation window: they
-    share a cutoff date when the series end together.
+    """Group the windows by their distance to the series end, so a group
+    holds at most one window per series.
 
     Parameters
     ----------

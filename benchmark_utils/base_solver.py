@@ -597,10 +597,8 @@ class BaseTSFMSolver(BaseSolver):
         # as a single oversized batch.
         batch_size = getattr(self, "inference_batch_size", 128)
         if getattr(self, "cross_learning", False):
-            # A model sharing information across a batch must not see two
-            # windows of one series together, as the later history holds the
-            # earlier target. Batch the windows at the same distance from the
-            # series end, like fev-bench's evaluation windows.
+            # One window per series per batch: a later window's history
+            # holds an earlier one's target.
             groups = windows_by_distance_to_end(x.x, x.cutoff_indexes)
         else:
             groups = [np.arange(len(inputs))]

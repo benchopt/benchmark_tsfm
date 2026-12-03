@@ -416,10 +416,8 @@ def fev_wql(
 ) -> float:
     """WQL aggregated as fev-bench: per window and target channel, the mean
     quantile loss over the mean ``|y|`` (floored at 1, the ``epsilon`` of
-    every fev-bench task), then averaged over channels and windows.
-
-    ``series_list`` holds the full series, (T_i, C) arrays, and
-    ``cutoff_indexes`` the start of their windows.
+    every fev-bench task), then averaged over channels and windows, as
+    :func:`fev_mase`.
     """
     q, levels = _stacked(forecast)
     y = y_true if valid_mask is None else np.where(valid_mask, y_true, np.nan)

@@ -41,14 +41,12 @@ class Solver(BaseTSFMSolver):
     pooler : {"mean", "max", "last"}
         Pooling strategy over the time-token axis for embed_batch.
     cross_learning : bool
-        Share information across the series of a batch, as fev-bench's
-        Chronos-2 entry. Each batch then holds one window per series.
+        Share information across the series of a batch.
     """
 
     name = "Chronos2"
 
-    # Chronos-2 batches internally, by ``batch_size`` rows of targets and
-    # covariates, so each call gets a whole group of windows as fev-bench.
+    # Chronos-2 batches internally, so each call gets a whole window group.
     inference_batch_size = sys.maxsize
     batch_size = 100
     
