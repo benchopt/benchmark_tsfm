@@ -51,8 +51,8 @@ class Solver(BaseTSFMSolver):
     # covariates, so each call gets a whole group of windows as fev-bench.
     inference_batch_size = sys.maxsize
     batch_size = 100
-
-    requirements = ["pip::chronos-forecasting>=2.2,<3", "pip::einops"]
+    
+    requirements = ["pip::chronos-forecasting>=2.2", "pip::einops"]
 
     parameters = {
         "model_size": ["small"],
@@ -122,6 +122,8 @@ class Solver(BaseTSFMSolver):
         pooler = POOLERS[self.pooler]()
         results = []
         for inp in inputs:
+            # Chronos-2 treats NaN as missing, but +/-inf would make it all NaN.
+            inp = torch.where(torch.isfinite(inp), inp, torch.nan)
             context = inp.T.unsqueeze(0)  # (1, C, T), Chronos-2 input format
             with torch.no_grad():
                 embeddings, _ = self.model.embed(context)  # list[(C, T_tok, D)]

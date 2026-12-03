@@ -29,8 +29,7 @@ class LinearProbeAdapter(BaseTSFMAdapter):
     task : {"classification", "anomaly_detection"}
     n_classes : int, required when task == "classification"
     penalty: str
-        Regularization type for logistic regression.
-        Options are "l1", "l2" and "elasticnet".
+        Regularization type for logistic regression: "l1" or "l2".
     C: float
         Regularization strength for the logistic regression.
     alpha: float
@@ -63,7 +62,7 @@ class LinearProbeAdapter(BaseTSFMAdapter):
         """Fail loudly if the encoder produced non-finite embeddings.
 
         Some foundation models emit NaN/Inf features when they fail numerically
-        on the current hardware (e.g. Chronos-2's encoder on CPU). Rather than
+        on their input (e.g. +/-inf values in the series). Rather than
         let the benchmark fit on invalid features and record fabricated metrics,
         raise a clear error that names the real cause instead of the opaque
         downstream sklearn ``Input X contains NaN``.
@@ -73,7 +72,7 @@ class LinearProbeAdapter(BaseTSFMAdapter):
             raise ValueError(
                 f"Encoder produced non-finite embeddings: {n_bad}/{emb.size} "
                 "values are NaN/Inf. This usually means the model failed "
-                "numerically on this hardware (e.g. Chronos-2 on CPU). Refusing "
+                "numerically on its input (e.g. +/-inf values). Refusing "
                 "to fit the linear head on invalid features."
             )
         return emb
@@ -90,7 +89,7 @@ class LinearProbeAdapter(BaseTSFMAdapter):
                     self._head = make_pipeline(
                         StandardScaler(),
                         LogisticRegression(
-                            penalty=self.penalty,
+                            l1_ratio=1 if self.penalty == 'l1' else 0,
                             C=self.C,
                             random_state=42,
                         ),
