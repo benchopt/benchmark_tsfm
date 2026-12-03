@@ -1,9 +1,14 @@
 """TimesFM 2.5 zero-shot forecasting with independent target channels.
 
-Weights are loaded in set_objective (untimed). Histories are truncated and
-left-padded by TimesFM, which also interpolates missing values within the
-available history. Empty, all-missing, and infinite-valued channels are rejected.
-Covariates are not used. Classification and detection tasks are unsupported.
+Weights are loaded in set_objective (untimed); no training is performed.
+The wrapper truncates histories and delegates padding and interpolation of
+partially missing histories to TimesFM. Empty, all-missing, and infinite-valued
+channels are rejected after truncation. Dataset loaders handle any benchmark
+imputation policy; this solver does not fill missing values itself.
+
+Each target channel is forecast independently. Covariates are not used.
+Dataset splits, metric formulas and seasonal scaling belong to the benchmark,
+not to this solver. Classification and detection tasks are unsupported.
 
 Reference: https://github.com/google-research/timesfm
 """
@@ -18,15 +23,29 @@ from benchmark_utils.base_solver import BaseTSFMSolver
 class Solver(BaseTSFMSolver):
     """TimesFM 2.5 with float32 inference and optional continuous quantiles.
 
-    context_length must be a positive multiple of 32. TimesFM rounds the
-    allocated horizon up to a multiple of 128; context plus prepared horizon
-    cannot exceed 16384. The continuous quantile head supports at most 1024
-    steps. Disable it explicitly to evaluate longer horizons with autoregressive
-    quantiles instead. Normalization and quantile-crossing correction are enabled;
-    automatic positivity handling and flip averaging are enabled. Context adapts
-    to each batch up to context_length. Continuous quantiles use a 1024-step head
-    as in the official GIFT-Eval notebook. This does not change dataset splits or
-    metric formulas. Batch size can affect forecasts through adaptive context.
+    context_length is the maximum lookback: only the latest context_length
+    real observations are retained from each history. Histories may have any
+    positive length: a history of 65 observations is valid. Only the configured
+    lookback limit must be a positive multiple of the 32-step input patch.
+
+    prepared_context_length is the internal buffer length for one batch: the
+    longest retained history, rounded up to a multiple of the 32-step patch.
+    For histories of length 40 and 65, it is 96. TimesFM left-pads them with
+    56 and 31 masked zeros respectively; these are not real observations.
+
+    The continuous quantile head reserves 1024 forecast steps, even for a shorter
+    requested horizon. Thus the default lookback is 15360 = 16384 - 1024.
+    Horizons above 1024 require use_continuous_quantile_head=False, which selects
+    autoregressive quantiles. In that mode the allocated horizon is rounded up
+    to a multiple of 128. Configured lookback plus allocated horizon must not
+    exceed 16384 in either mode.
+
+    Normalization, positivity handling, flip averaging and quantile-crossing
+    correction follow the GIFT-Eval inference profile. Adapting the buffer to
+    each batch means batch size can affect forecasts. These settings alone do
+    not reproduce an official evaluation's horizons, windows or metric rules.
+    The checkpoint must use the TimesFM 2.5 architecture loaded below; changing
+    its name does not add support for other TimesFM model versions.
     """
 
     name = "TimesFM-2.5"
@@ -52,6 +71,7 @@ class Solver(BaseTSFMSolver):
         return f"{self.checkpoint}@{self.revision}"
 
     def _validate_config(self, prediction_length):
+        """Check capacity before loading weights or preparing inference buffers."""
         if self.context_length <= 0 or self.context_length % 32:
             raise ValueError("context_length must be a positive multiple of 32")
         if self.batch_size < 1:
@@ -68,9 +88,14 @@ class Solver(BaseTSFMSolver):
             raise ValueError("continuous quantile head requires a horizon <= 1024")
 
     def skip(self, task, **meta):
-        skipped, reason = super().skip(task, **meta)
-        if skipped:
-            return skipped, reason
+        """Reject unsupported tasks or capacity settings using objective data.
+
+        This data-based hook is accepted by Benchopt 1.10.1 and older releases.
+        Do not forward its arguments to BaseTSFMSolver.skip: newer benchmark
+        bases use skip(self), whereas earlier bases accept task metadata.
+        """
+        if task not in self.supported_tasks:
+            return True, f"{self.name} solver does not support task={task!r}"
         try:
             self._validate_config(meta.get("prediction_length", 1))
         except ValueError as exc:
@@ -86,17 +111,18 @@ class Solver(BaseTSFMSolver):
         return model
 
     def set_objective(self, X_train, y_train, task, **meta):
+        """Reuse cached weights and prepare the requested forecast horizon."""
         horizon = meta.get("prediction_length", 1)
         self._validate_config(horizon)
         super().set_objective(X_train, y_train, task, **meta)
         self.dtype = torch.float32
         self._prepare_forecast(self.context_length, horizon)
 
-    def _prepare_forecast(self, context, horizon):
-        """Prepare inference; this is distinct from torch graph compilation."""
+    def _prepare_forecast(self, prepared_context_length, horizon):
+        """Configure TimesFM's buffers; compile() here is not torch compilation."""
         self.model.compile(
             ForecastConfig(
-                max_context=context,
+                max_context=prepared_context_length,
                 max_horizon=1024 if self.use_continuous_quantile_head else horizon,
                 per_core_batch_size=self.batch_size,
                 normalize_inputs=True,
@@ -112,6 +138,13 @@ class Solver(BaseTSFMSolver):
         return tuple(q / 10 for q in range(1, 10))
 
     def forecast_batch(self, inputs, covariates, prediction_length):
+        """Return one (horizon, channels, 9 quantiles) tensor per input history.
+
+        The base adapter supplies histories cut off before their future targets.
+        Flatten channels for univariate inference, then restore their original
+        series/channel order. The upstream mean (component 0) is discarded;
+        components 1 through 9 are quantiles 0.1 through 0.9.
+        """
         self._validate_config(prediction_length)
         channels, channel_counts = [], []
         for inp in inputs:
@@ -135,9 +168,13 @@ class Solver(BaseTSFMSolver):
         for start in range(0, len(channels), self.batch_size):
             batch = channels[start : start + self.batch_size]
             n_channels = len(batch)  # Upstream may append padding inputs to batch.
-            # Match the notebook's batch-dependent, patch-aligned context.
-            context = ((max(len(x) for x in batch) + 31) // 32) * 32
-            self._prepare_forecast(min(self.context_length, context), prediction_length)
+            # Shared buffer size, distinct from the lookback limit above.
+            # TimesFM adds masked padding; the histories stay unpadded here.
+            longest_history_length = max(len(x) for x in batch)
+            prepared_context_length = ((longest_history_length + 31) // 32) * 32
+            self._prepare_forecast(
+                min(self.context_length, prepared_context_length), prediction_length
+            )
             _, quantiles = self.model.forecast(horizon=prediction_length, inputs=batch)
             quantiles = np.asarray(quantiles)
             expected = (n_channels, prediction_length, 10)
