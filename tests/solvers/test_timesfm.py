@@ -1,4 +1,9 @@
-"""TimesFM wrapper tests: no model weights, network access, or GPU required."""
+"""Wrapper contracts using a deterministic replacement for the TimesFM backend.
+
+No model weights, network access or GPU are required. These tests cover API
+compatibility, capacity checks, batching, quantile layout and forecast cutoffs;
+they do not assess the pretrained model's accuracy or benchmark metric formulas.
+"""
 
 import importlib.util
 from pathlib import Path
@@ -106,6 +111,18 @@ def test_unsupported_tasks_skip(solver, task):
     assert task in reason
 
 
+def test_skip_accepts_objective_data_with_a_no_argument_base_hook(solver, monkeypatch):
+    """Regression: current benchmark bases expose skip(self), without metadata."""
+    def base_skip(self):
+        raise AssertionError("Objective data must not be forwarded to the base hook")
+
+    monkeypatch.setattr(type(solver).__mro__[1], "skip", base_skip)
+    assert solver.skip(
+        "forecasting", X_train=[], y_train=None, prediction_length=24
+    ) == (False, None)
+    assert solver.skip("classification", X_train=[])[0]
+
+
 @pytest.mark.parametrize("setting,value,horizon,message", [
     ("context_length", 33, 1, "multiple of 32"),
     ("batch_size", 0, 1, "batch_size"),
@@ -127,6 +144,17 @@ def test_long_horizons_require_explicit_quantile_mode(solver):
     assert solver.skip("forecasting", prediction_length=1344) == (False, None)
 
 
+def test_autoregressive_capacity_accounts_for_horizon_rounding(solver):
+    solver.use_continuous_quantile_head = False
+    # 129 forecast steps reserve 256 positions in the model buffer.
+    solver.context_length = 16128
+    assert solver.skip("forecasting", prediction_length=129) == (False, None)
+    solver.context_length = 16160
+    skipped, reason = solver.skip("forecasting", prediction_length=129)
+    assert skipped
+    assert "rounded horizon" in reason
+
+
 @pytest.mark.parametrize("history", [
     [], [float("inf")], [float("-inf")], [float("nan")],
     [[1., float("nan")], [2., float("nan")]],
@@ -135,6 +163,14 @@ def test_long_horizons_require_explicit_quantile_mode(solver):
 def test_invalid_histories_fail_before_prediction(solver, history):
     with pytest.raises(ValueError, match="history|histories|channel"):
         solver.forecast_batch([torch.tensor(history)], [], 2)
+    assert not solver.model.calls
+
+
+def test_missing_history_is_checked_after_lookback_truncation(solver):
+    solver.context_length = 32
+    history = torch.tensor([1.] + [float("nan")] * 32)
+    with pytest.raises(ValueError, match="all-missing channel"):
+        solver.forecast_batch([history], [], 2)
     assert not solver.model.calls
 
 
@@ -233,3 +269,24 @@ def test_future_changes_do_not_affect_either_cutoff(solver):
         np.testing.assert_array_equal(
             output.quantiles[0][position], baseline.quantiles[0][position]
         )
+
+
+@pytest.mark.parametrize("other_length,buffer_length", [(40, 96), (100, 128)])
+def test_lookback_limit_and_prepared_batch_buffer(solver, other_length, buffer_length):
+    solver.context_length = 512
+    solver.batch_size = 2
+    solver.forecast_batch([torch.ones(65), torch.ones(other_length)], [], 2)
+    assert solver.model.configs[-1].max_context == buffer_length
+    # The wrapper retains real observations; upstream adds masked padding.
+    assert [len(x) for x in solver.model.calls[-1]] == [65, other_length]
+    assert solver.context_length == 512
+
+
+@pytest.mark.parametrize("length,buffer_length", [(1, 32), (31, 32), (32, 32),
+                                                 (33, 64), (65, 96)])
+def test_history_length_need_not_be_a_patch_multiple(solver, length, buffer_length):
+    """Only the configured lookback and internal buffer are patch-aligned."""
+    solver.context_length = 512
+    solver.forecast_batch([torch.ones(length)], [], 2)
+    assert solver.model.configs[-1].max_context == buffer_length
+    assert len(solver.model.calls[-1][0]) == length
