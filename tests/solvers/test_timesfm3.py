@@ -23,8 +23,6 @@ QUANTILES = [q / 10 for q in range(1, 10)]
 class FakeEvaluator:
     """Encode each channel's last value, horizon step and quantile index."""
 
-    config = SimpleNamespace(quantiles=QUANTILES)
-
     def __init__(self):
         self.calls = []
 

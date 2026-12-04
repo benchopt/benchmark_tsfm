@@ -27,6 +27,7 @@ import torch
 from timesfm3 import TimesFM3Evaluator
 
 from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
 class Solver(BaseTSFMSolver):
@@ -63,7 +64,7 @@ class Solver(BaseTSFMSolver):
 
     @property
     def quantile_levels(self):
-        return tuple(self.model.config.quantiles)
+        return CANONICAL_QUANTILE_LEVELS
 
     def forecast_batch(self, inputs, covariates, prediction_length):
         """Return one (horizon, channels, quantiles) tensor per input history."""
