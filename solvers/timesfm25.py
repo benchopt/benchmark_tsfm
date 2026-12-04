@@ -79,7 +79,8 @@ class Solver(BaseTSFMSolver):
         if prediction_length < 1:
             raise ValueError("prediction_length must be positive")
         allocated_horizon = (
-            1024 if self.use_continuous_quantile_head
+            1024
+            if self.use_continuous_quantile_head
             else ((prediction_length + 127) // 128) * 128
         )
         if self.context_length + allocated_horizon > 16384:

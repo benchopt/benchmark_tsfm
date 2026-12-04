@@ -30,10 +30,9 @@ class FakeForecaster:
 
     def forecast(self, horizon, inputs):
         self.calls.append([x.copy() for x in inputs])
-        values = np.stack([
-            x[-1] + np.arange(horizon)[:, None] * 10 + np.arange(10)
-            for x in inputs
-        ])
+        values = np.stack(
+            [x[-1] + np.arange(horizon)[:, None] * 10 + np.arange(10) for x in inputs]
+        )
         # Real TimesFM can mutate the supplied list to pad its final batch.
         inputs.append(np.zeros(3))
         return values[..., 5], values
@@ -45,7 +44,7 @@ def solver(monkeypatch):
     fake_module.ForecastConfig = SimpleNamespace
     fake_module.TimesFM_2p5_200M_torch = SimpleNamespace()
     monkeypatch.setitem(sys.modules, "timesfm", fake_module)
-    path = Path(__file__).resolve().parents[2] / "solvers" / "timesfm.py"
+    path = Path(__file__).resolve().parents[2] / "solvers" / "timesfm25.py"
     spec = importlib.util.spec_from_file_location("_timesfm_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -57,8 +56,10 @@ def solver(monkeypatch):
 
 def test_channel_order_quantiles_and_batch_boundaries(solver):
     solver.batch_size = 2
-    inputs = [torch.tensor([[1., 2., 3.], [101., 202., 303.]]),
-              torch.tensor([[4.], [404.]])]
+    inputs = [
+        torch.tensor([[1.0, 2.0, 3.0], [101.0, 202.0, 303.0]]),
+        torch.tensor([[4.0], [404.0]]),
+    ]
     outputs = solver.forecast_batch(inputs, [], 3)
     assert [len(call) for call in solver.model.calls] == [2, 2]
     assert [tuple(x.shape) for x in outputs] == [(3, 3, 9), (3, 1, 9)]
@@ -84,7 +85,7 @@ def test_context_truncation_and_partial_batch(solver):
 
 
 def test_partial_missing_history_is_forwarded_without_future_imputation(solver):
-    history = torch.tensor([float("nan"), 1., float("nan"), 2.])
+    history = torch.tensor([float("nan"), 1.0, float("nan"), 2.0])
     result = solver.forecast_batch([history], [], 2)
     np.testing.assert_array_equal(solver.model.calls[0][0], history.numpy())
     assert result[0].shape == (2, 1, 9)
@@ -94,17 +95,22 @@ def test_model_loading_uses_float32_eval_and_no_torch_compile(solver, monkeypatc
     model = Mock()
     backend = SimpleNamespace(model=model)
     loader = Mock(return_value=backend)
-    monkeypatch.setitem(solver.load_model.__globals__, "TimesFM_2p5_200M_torch",
-                        SimpleNamespace(from_pretrained=loader))
+    monkeypatch.setitem(
+        solver.load_model.__globals__,
+        "TimesFM_2p5_200M_torch",
+        SimpleNamespace(from_pretrained=loader),
+    )
     assert solver.load_model("cpu", torch.bfloat16) is backend
-    loader.assert_called_once_with(solver.checkpoint, revision=solver.revision,
-                                   torch_compile=False)
+    loader.assert_called_once_with(
+        solver.checkpoint, revision=solver.revision, torch_compile=False
+    )
     model.to.assert_called_once_with(device="cpu", dtype=torch.float32)
     model.to.return_value.eval.assert_called_once()
 
 
-@pytest.mark.parametrize("task", ["classification", "anomaly_detection",
-                                  "event_detection"])
+@pytest.mark.parametrize(
+    "task", ["classification", "anomaly_detection", "event_detection"]
+)
 def test_unsupported_tasks_skip(solver, task):
     skipped, reason = solver.skip(task)
     assert skipped
@@ -113,6 +119,7 @@ def test_unsupported_tasks_skip(solver, task):
 
 def test_skip_accepts_objective_data_with_a_no_argument_base_hook(solver, monkeypatch):
     """Regression: current benchmark bases expose skip(self), without metadata."""
+
     def base_skip(self):
         raise AssertionError("Objective data must not be forwarded to the base hook")
 
@@ -123,13 +130,16 @@ def test_skip_accepts_objective_data_with_a_no_argument_base_hook(solver, monkey
     assert solver.skip("classification", X_train=[])[0]
 
 
-@pytest.mark.parametrize("setting,value,horizon,message", [
-    ("context_length", 33, 1, "multiple of 32"),
-    ("batch_size", 0, 1, "batch_size"),
-    ("context_length", 512, 0, "prediction_length"),
-    ("context_length", 16352, 1, "rounded horizon"),
-    ("context_length", 512, 1025, "continuous quantile head"),
-])
+@pytest.mark.parametrize(
+    "setting,value,horizon,message",
+    [
+        ("context_length", 33, 1, "multiple of 32"),
+        ("batch_size", 0, 1, "batch_size"),
+        ("context_length", 512, 0, "prediction_length"),
+        ("context_length", 16352, 1, "rounded horizon"),
+        ("context_length", 512, 1025, "continuous quantile head"),
+    ],
+)
 def test_invalid_configurations_skip(solver, setting, value, horizon, message):
     setattr(solver, setting, value)
     skipped, reason = solver.skip("forecasting", prediction_length=horizon)
@@ -155,11 +165,18 @@ def test_autoregressive_capacity_accounts_for_horizon_rounding(solver):
     assert "rounded horizon" in reason
 
 
-@pytest.mark.parametrize("history", [
-    [], [float("inf")], [float("-inf")], [float("nan")],
-    [[1., float("nan")], [2., float("nan")]],
-    np.empty((3, 0)), np.zeros((2, 2, 2)),
-])
+@pytest.mark.parametrize(
+    "history",
+    [
+        [],
+        [float("inf")],
+        [float("-inf")],
+        [float("nan")],
+        [[1.0, float("nan")], [2.0, float("nan")]],
+        np.empty((3, 0)),
+        np.zeros((2, 2, 2)),
+    ],
+)
 def test_invalid_histories_fail_before_prediction(solver, history):
     with pytest.raises(ValueError, match="history|histories|channel"):
         solver.forecast_batch([torch.tensor(history)], [], 2)
@@ -168,19 +185,22 @@ def test_invalid_histories_fail_before_prediction(solver, history):
 
 def test_missing_history_is_checked_after_lookback_truncation(solver):
     solver.context_length = 32
-    history = torch.tensor([1.] + [float("nan")] * 32)
+    history = torch.tensor([1.0] + [float("nan")] * 32)
     with pytest.raises(ValueError, match="all-missing channel"):
         solver.forecast_batch([history], [], 2)
     assert not solver.model.calls
 
 
-@pytest.mark.parametrize("bad_output", [
-    np.zeros((1, 2, 9)), np.full((1, 2, 10), np.nan),
-    np.full((1, 2, 10), np.inf),
-])
+@pytest.mark.parametrize(
+    "bad_output",
+    [
+        np.zeros((1, 2, 9)),
+        np.full((1, 2, 10), np.nan),
+        np.full((1, 2, 10), np.inf),
+    ],
+)
 def test_invalid_predictions_fail(solver, monkeypatch, bad_output):
-    monkeypatch.setattr(solver.model, "forecast",
-                        lambda **kwargs: (None, bad_output))
+    monkeypatch.setattr(solver.model, "forecast", lambda **kwargs: (None, bad_output))
     with pytest.raises(ValueError, match="returned|non-finite"):
         solver.forecast_batch([torch.ones(4, 1)], [], 2)
 
@@ -200,8 +220,7 @@ def test_objective_reconfigures_horizon_without_reloading(solver, monkeypatch):
     assert loads == ["cpu"]
     assert [config.max_horizon for config in backend.configs] == [1024, 1024]
     assert solver.dtype == torch.float32
-    assert all(c.infer_is_positive and c.force_flip_invariance
-               for c in backend.configs)
+    assert all(c.infer_is_positive and c.force_flip_invariance for c in backend.configs)
 
 
 def test_default_uses_adaptive_context_and_reference_settings(solver):
@@ -282,8 +301,9 @@ def test_lookback_limit_and_prepared_batch_buffer(solver, other_length, buffer_l
     assert solver.context_length == 512
 
 
-@pytest.mark.parametrize("length,buffer_length", [(1, 32), (31, 32), (32, 32),
-                                                 (33, 64), (65, 96)])
+@pytest.mark.parametrize(
+    "length,buffer_length", [(1, 32), (31, 32), (32, 32), (33, 64), (65, 96)]
+)
 def test_history_length_need_not_be_a_patch_multiple(solver, length, buffer_length):
     """Only the configured lookback and internal buffer are patch-aligned."""
     solver.context_length = 512
