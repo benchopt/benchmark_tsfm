@@ -15,6 +15,7 @@ import torch
 from timesfm import ForecastConfig, TimesFM_2p5_200M_torch
 
 from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
 class Solver(BaseTSFMSolver):
@@ -62,7 +63,7 @@ class Solver(BaseTSFMSolver):
 
     @property
     def quantile_levels(self):
-        return tuple(q / 10 for q in range(1, 10))
+        return CANONICAL_QUANTILE_LEVELS
 
     def forecast_batch(self, inputs, covariates, prediction_length):
         """Return one (horizon, channels, 9 quantiles) tensor per input history.

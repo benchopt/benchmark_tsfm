@@ -62,7 +62,7 @@ def test_channel_order_and_quantiles(solver):
     outputs = solver.forecast_batch(inputs, [], 3)
     assert [len(call) for call in solver.model.calls] == [4]
     assert [tuple(x.shape) for x in outputs] == [(3, 3, 9), (3, 1, 9)]
-    assert solver.quantile_levels == tuple(q / 10 for q in range(1, 10))
+    assert solver.quantile_levels == (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
     for output, last_values in zip(outputs, ([101, 202, 303], [404])):
         expected = (
             np.asarray(last_values)[None, :, None]
