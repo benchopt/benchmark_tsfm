@@ -50,7 +50,7 @@ class Solver(BaseTSFMSolver):
     """
 
     name = "TimesFM-2.5"
-    requirements = ["pip::timesfm[torch]==3.0.2"]
+    requirements = ["pip::timesfm[torch]>=3"]
     sampling_strategy = "run_once"
 
     parameters = {

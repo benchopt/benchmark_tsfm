@@ -31,7 +31,7 @@ from benchmark_utils.base_solver import BaseTSFMSolver
 
 class Solver(BaseTSFMSolver):
     name = "TimesFM-3.0"
-    requirements = ["pip::timesfm[torch]==3.0.2"]
+    requirements = ["pip::timesfm[torch]>=3"]
     sampling_strategy = "run_once"
 
     parameters = {
