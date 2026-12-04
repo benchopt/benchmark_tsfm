@@ -45,11 +45,12 @@ class Solver(BaseTSFMSolver):
     each batch means batch size can affect forecasts. These settings alone do
     not reproduce an official evaluation's horizons, windows or metric rules.
     The checkpoint must use the TimesFM 2.5 architecture loaded below; changing
-    its name does not add support for other TimesFM model versions.
+    its name does not add support for other TimesFM model versions; TimesFM
+    3.0 has its own solver in timesfm3.py.
     """
 
     name = "TimesFM-2.5"
-    requirements = ["pip::timesfm[torch]==2.0.2"]
+    requirements = ["pip::timesfm[torch]==3.0.2"]
     sampling_strategy = "run_once"
 
     parameters = {
@@ -79,7 +80,8 @@ class Solver(BaseTSFMSolver):
         if prediction_length < 1:
             raise ValueError("prediction_length must be positive")
         allocated_horizon = (
-            1024 if self.use_continuous_quantile_head
+            1024
+            if self.use_continuous_quantile_head
             else ((prediction_length + 127) // 128) * 128
         )
         if self.context_length + allocated_horizon > 16384:
