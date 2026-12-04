@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from benchmark_utils import metrics as M
+from benchmark_utils.metrics import PROTOCOL_CELLS
 from benchmark_utils.outputs import ForecastOutput
 
 # Upstream's nanmean over an all-NaN MAPE cell warns; that's expected.
@@ -35,12 +36,12 @@ NAMES = {
     "CRPS": "time_crps",
 }
 CELLS = {
-    "MSE": M.time_mse_cells,
-    "MAE": M.time_mae_cells,
-    "MAPE": M.time_mape_cells,
-    "sMAPE": M.time_smape_cells,
-    "ND": M.time_nd_cells,
-    "CRPS": M.time_crps_cells,
+    "MSE": PROTOCOL_CELLS["time_mse_cells"],
+    "MAE": PROTOCOL_CELLS["time_mae_cells"],
+    "MAPE": PROTOCOL_CELLS["time_mape_cells"],
+    "sMAPE": PROTOCOL_CELLS["time_smape_cells"],
+    "ND": PROTOCOL_CELLS["time_nd_cells"],
+    "CRPS": PROTOCOL_CELLS["time_crps_cells"],
 }
 
 
@@ -230,7 +231,9 @@ def _assert_matches_upstream(series, cutoffs, quantiles, forecast, seasonality):
     )
     ours = {k: f(y_true, forecast) for k, f in CELLS.items()}
     ours["RMSE"] = np.sqrt(ours["MSE"])
-    ours["MASE"] = M.time_mase_cells(y_true, forecast, contexts, seasonality)
+    ours["MASE"] = PROTOCOL_CELLS["time_mase_cells"](
+        y_true, forecast, contexts, seasonality
+    )
     for key, ref_cells in ref.items():
         np.testing.assert_allclose(
             ours[key].reshape(S, W, C),

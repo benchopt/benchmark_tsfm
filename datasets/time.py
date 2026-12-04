@@ -74,7 +74,7 @@ Only upstream-exact metrics are reported, with a ``time_`` prefix so they
 are never confused with the repo's generic ``mase`` / ``crps``:
 ``time_mase`` (first, so it is benchopt's ``value``), ``time_crps``,
 ``time_mae``, ``time_mse``, ``time_rmse``, ``time_mape``, ``time_smape``
-and ``time_nd``. See :mod:`benchmark_utils.protocol_metrics`. They port
+and ``time_nd``. See :mod:`benchmark_utils.eval_protocols`. They port
 ``compute_per_window_metrics_from_quantiles``
 (``src/timebench/evaluation/metrics.py``): one value per (series, window,
 variate) cell, then ``np.nanmean`` over all cells as in
@@ -92,7 +92,7 @@ forecast's levels. A median-only forecaster (``Naive``,
 
 ``seasonality`` is ``gluonts.time_feature.get_seasonality(freq)``
 (gluonts 0.15.1, as upstream), via
-:func:`benchmark_utils.protocol_metrics.gluonts_seasonality`. It is
+:func:`benchmark_utils.eval_protocols.gluonts_seasonality`. It is
 not :func:`~benchmark_utils.forecasting_constants.from_pandas`'s value:
 ``D`` and ``W`` give 1, not 7 / 52. It is the scale's lag only. The
 ``SeasonalNaive`` solver uses its own ``season_length`` parameter and the
@@ -125,7 +125,7 @@ from benchopt import BaseDataset, config
 from benchmark_utils.covariates import Covariates
 from benchmark_utils.download_hf import snapshot_hf_files
 from benchmark_utils.forecasting_constants import from_pandas
-from benchmark_utils.protocol_metrics import gluonts_seasonality, protocol_metric_names
+from benchmark_utils.eval_protocols import gluonts_seasonality, protocol_metric_names
 
 
 # ---------------------------------------------------------------------------

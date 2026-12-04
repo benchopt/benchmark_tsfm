@@ -16,6 +16,8 @@ event_detection    : metric(y_true, y_pred, **kw) -> float
 
 import warnings
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 from sklearn.metrics import (
@@ -27,11 +29,30 @@ from sklearn.metrics import (
 )
 
 from benchmark_utils.outputs import ForecastOutput
-from benchmark_utils.protocol_metrics import PROTOCOL_CELLS, PROTOCOL_METRICS
+from benchmark_utils.eval_protocols import PROTOCOLS, QUANTILE_LEVELS, Protocol
 
 # ---------------------------------------------------------------------------
 # Forecasting — internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _abs_error(y_true, y_pred):
+    return np.abs(y_true - y_pred)
+
+
+def _squared_error(y_true, y_pred):
+    return (y_true - y_pred) ** 2
+
+
+def _sape(y_true, y_pred):
+    """Symmetric absolute percentage error, gluonts formula."""
+    return 2 * _abs_error(y_true, y_pred) / (np.abs(y_true) + np.abs(y_pred))
+
+
+def _pinball_loss(y_true, q_pred, q):
+    """Pinball loss of the level-``q`` forecast ``q_pred``."""
+    diff = y_true - q_pred
+    return np.maximum(q * diff, (q - 1.0) * diff)
 
 
 def _stacked(forecast: ForecastOutput):
@@ -51,9 +72,7 @@ def _point_from_forecast(forecast: ForecastOutput) -> np.ndarray:
     return quants.mean(axis=-1)
 
 
-def _seasonal_naive_scale(
-    y_train: Iterable[np.ndarray], seasonality: int
-) -> float:
+def _seasonal_naive_scale(y_train: Iterable[np.ndarray], seasonality: int) -> float:
     """MAE of the seasonal-naive forecast on training series. Used by MASE."""
     scales = []
     for ts in y_train:
@@ -112,9 +131,7 @@ def _pinball_per_level(
 ) -> np.ndarray:
     """Pinball loss array of shape (Q,): mean over (M, H, C) for each level."""
     quants, levels = _stacked(forecast)  # (M,H,C,Q), (Q,)
-    diff = y_true[..., None] - quants  # (M,H,C,Q)
-    levels_b = levels.reshape(1, 1, 1, -1)
-    loss = np.maximum(levels_b * diff, (levels_b - 1.0) * diff)
+    loss = _pinball_loss(y_true[..., None], quants, levels.reshape(1, 1, 1, -1))
     if valid_mask is not None:
         return loss[valid_mask].mean(axis=0)  # (Q,)
     return loss.mean(axis=(0, 1, 2))  # (Q,)
@@ -132,7 +149,7 @@ def mae(
     **_,
 ) -> float:
     """Mean Absolute Error, averaged over all windows, horizons, channels."""
-    err = np.abs(y_true - _point_from_forecast(forecast))
+    err = _abs_error(y_true, _point_from_forecast(forecast))
     return _masked_mean(err, valid_mask)
 
 
@@ -143,7 +160,7 @@ def mse(
     **_,
 ) -> float:
     """Mean Squared Error, averaged over all windows, horizons, channels."""
-    err = (y_true - _point_from_forecast(forecast)) ** 2
+    err = _squared_error(y_true, _point_from_forecast(forecast))
     return _masked_mean(err, valid_mask)
 
 
@@ -181,8 +198,7 @@ def mase(
     excluded from the scale, and ``valid_mask`` (M, H, C) excludes the
     imputed targets themselves.
     """
-    y_pred = _point_from_forecast(forecast)
-    err = np.abs(y_true - y_pred)
+    err = _abs_error(y_true, _point_from_forecast(forecast))
     if histories is not None and cutoff_indexes is not None:
         scales = _seasonal_naive_scales_per_window(
             histories, cutoff_indexes, seasonality, nan_masks
@@ -198,9 +214,7 @@ def mase(
     return float(np.mean(err) / scale)
 
 
-def _masked_mean(
-    values: np.ndarray, valid_mask: np.ndarray | None
-) -> float:
+def _masked_mean(values: np.ndarray, valid_mask: np.ndarray | None) -> float:
     if valid_mask is None:
         return float(np.mean(values))
     return float(np.mean(values[valid_mask]))
@@ -236,10 +250,8 @@ def smape(
     """Symmetric Mean Absolute Percentage Error, gluonts formula:
     ``2|y - yhat| / (|y| + |yhat|)``. Undefined (0/0) points are
     dropped from the mean."""
-    y_pred = _point_from_forecast(forecast)
-    denom = np.abs(y_true) + np.abs(y_pred)
     with np.errstate(divide="ignore", invalid="ignore"):
-        per_point = 2 * np.abs(y_true - y_pred) / denom
+        per_point = _sape(y_true, _point_from_forecast(forecast))
     if valid_mask is not None:
         per_point = per_point[valid_mask]
     valid = per_point[~np.isnan(per_point)]
@@ -262,7 +274,7 @@ def skill_score_ratio(
     Positive = better than naive; 0 = parity; negative = worse.
     """
     scale = _seasonal_naive_scale(y_train, seasonality)
-    model_mae = float(np.mean(np.abs(y_true - _point_from_forecast(forecast))))
+    model_mae = float(np.mean(_abs_error(y_true, _point_from_forecast(forecast))))
     return float(1.0 - model_mae / scale)
 
 
@@ -353,13 +365,339 @@ def mcis(
 # ``gluonts_*`` (GIFT-Eval / BOOM), ``fev_*`` (fev-bench) and ``time_*``
 # (TIME) reproduce each benchmark's own scoring. They differ from the
 # generic metrics above (e.g. MASE scaled by each window's own history,
-# NaN-aware averaging), hence the prefix. One implementation serves all
-# of them: see :mod:`benchmark_utils.protocol_metrics`. Module attributes
-# (``time_mase``, ``time_mae_cells``, ...) are kept for direct use.
+# NaN-aware averaging), hence the prefix. One engine below serves all of
+# them; what each benchmark does differently is configured as a
+# ``Protocol`` in :mod:`benchmark_utils.eval_protocols`.
 # ---------------------------------------------------------------------------
 
-globals().update(PROTOCOL_METRICS)
-globals().update(PROTOCOL_CELLS)
+_MEDIAN = QUANTILE_LEVELS.index(0.5)
+
+
+def _level_columns(forecast: ForecastOutput, label: str):
+    """Stacked (M, H, C, Q) quantiles and the column of each level 0.1..0.9.
+
+    Levels are matched with a 1e-6 tolerance, so a superset (Chronos-2)
+    works. A median-only point forecast (``quantile_levels=(0.5,)``) maps
+    all nine levels to its single column, i.e. it is scored as a
+    degenerate distribution (what upstream's savers compute when every
+    quantile equals the point forecast). Any other missing level is an
+    error: we never interpolate quantiles.
+    """
+    if len(forecast.quantiles) != 1:
+        forecast = forecast.flatten()
+    if not forecast.quantiles:
+        raise ValueError("ForecastOutput is empty — no predictions to score")
+    quants = forecast.quantiles[0]
+    levels = np.asarray(forecast.quantile_levels, dtype=np.float64)
+    if levels.shape == (1,) and abs(levels[0] - 0.5) <= 1e-6:
+        return quants, [0] * len(QUANTILE_LEVELS)
+    cols = []
+    for q in QUANTILE_LEVELS:
+        match = np.flatnonzero(np.abs(levels - q) <= 1e-6)
+        if match.size != 1:
+            raise ValueError(
+                f"{label} metrics need the quantile levels "
+                f"{QUANTILE_LEVELS} (or a median-only point forecast); "
+                f"level {q} is missing from the forecast's {levels.tolist()}."
+            )
+        cols.append(int(match[0]))
+    return quants, cols
+
+
+class _Inputs:
+    """Truth, forecast and validity, shared by every metric of one call."""
+
+    def __init__(self, protocol: Protocol, y_true, forecast: ForecastOutput):
+        quants, cols = _level_columns(forecast, protocol.label)
+        self.gt = np.asarray(y_true, dtype=np.float64)  # (M, H, C)
+        self.quants, self.cols = quants, cols
+        self.median = self.quantile(_MEDIAN)
+        if protocol.missing == "nonfinite":
+            self.valid = np.isfinite(self.gt)
+        else:
+            self.valid = ~np.isnan(self.gt)
+
+    def quantile(self, k: int) -> np.ndarray:
+        """(M, H, C) float64 forecast of level ``QUANTILE_LEVELS[k]``."""
+        return self.quants[..., self.cols[k]].astype(np.float64)
+
+    def forecast_is_finite(self) -> bool:
+        return bool(np.isfinite(self.quants[..., sorted(set(self.cols))]).all())
+
+
+# ---------------------------------------------------------------------------
+# Protocol metrics: seasonal-naive scale
+# ---------------------------------------------------------------------------
+
+
+def seasonal_scale(contexts, n_variates: int, seasonality: int, protocol) -> np.ndarray:
+    """(M, C) seasonal-naive MAE of each row's history; NaN where undefined.
+
+    ``contexts[m]`` is the ``(cutoff, C)`` history of row ``m``. The
+    scale is undefined (NaN) when there is no usable lag pair and when
+    it is zero, so the values it would divide drop out.
+    """
+    if isinstance(protocol, str):
+        protocol = PROTOCOLS[protocol]
+    m = int(seasonality)
+    scale = np.full((len(contexts), n_variates), np.nan)
+    for row, ctx in enumerate(contexts):
+        ctx = np.asarray(ctx, dtype=np.float64).reshape(len(ctx), -1)
+        if protocol.history_nan == "collapse":
+            for v in range(n_variates):
+                c = ctx[:, v]
+                c = c[
+                    np.isfinite(c) if protocol.missing == "nonfinite" else ~np.isnan(c)
+                ]
+                if len(c) > m:
+                    s = np.mean(np.abs(c[m:] - c[:-m]))
+                    if s > 0:
+                        scale[row, v] = s
+            continue
+        lag = 1 if protocol.short_history == "lag1" and m > len(ctx) else m
+        if len(ctx) <= lag:
+            continue
+        head, tail = ctx[lag:], ctx[:-lag]
+        diff = np.abs(head - tail)
+        if protocol.missing == "nonfinite":
+            keep = np.isfinite(head) & np.isfinite(tail)
+        else:
+            keep = ~np.isnan(diff)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s = np.where(keep, diff, 0.0).sum(axis=0) / keep.sum(axis=0)
+        scale[row] = np.where(s > 0, s, np.nan)
+    return scale
+
+
+# ---------------------------------------------------------------------------
+# Protocol metrics: per-step statistics
+# ---------------------------------------------------------------------------
+
+
+def _ape(inp):
+    return _abs_error(inp.gt, inp.median) / np.abs(inp.gt)
+
+
+def _quantile_losses(inp):
+    """One (M, H, C) array of ``QL_q = 2 pinball_q`` per level."""
+    return [
+        2 * _pinball_loss(inp.gt, inp.quantile(k), q)
+        for k, q in enumerate(QUANTILE_LEVELS)
+    ]
+
+
+@dataclass(frozen=True)
+class _Metric:
+    """``kind="mean"``: mean of ``stat`` (``/ s`` if ``scaled``).
+    ``kind="ratio"``: ``stat`` over ``|y|``. ``per_level`` metrics are
+    averaged over the nine quantile levels; ``post`` maps each unit's
+    value (e.g. sqrt for RMSE)."""
+
+    kind: str
+    stat: object
+    scaled: bool = False
+    per_level: bool = False
+    drop_nonfinite: bool = False
+    post: object = None
+
+
+def _point(error):
+    """Per-step ``error`` of the median forecast."""
+    return lambda inp: error(inp.gt, inp.median)
+
+
+_METRICS = {
+    "mae": _Metric("mean", _point(_abs_error)),
+    "mse": _Metric("mean", _point(_squared_error)),
+    "rmse": _Metric("mean", _point(_squared_error), post=np.sqrt),
+    "mape": _Metric("mean", _ape, drop_nonfinite=True),
+    "smape": _Metric("mean", _point(_sape), drop_nonfinite=True),
+    "mase": _Metric("mean", _point(_abs_error), scaled=True),
+    "nd": _Metric("ratio", _point(_abs_error)),
+    "wql": _Metric("ratio", _quantile_losses, per_level=True),
+    "sql": _Metric("mean", _quantile_losses, scaled=True, per_level=True),
+}
+
+
+# ---------------------------------------------------------------------------
+# Protocol metrics: reduction over units
+# ---------------------------------------------------------------------------
+
+
+class _Units:
+    """Per-unit sums, as a (G, C) array: G is 1 (``unit="all"``, pooled
+    over variates too), the number of windows (``"window"``) or of rows
+    (``"cell"``)."""
+
+    def __init__(self, unit: str, n_rows: int, row_index, name: str):
+        self.unit = unit
+        if unit != "window":
+            return
+        if row_index is None:
+            raise ValueError(
+                f"{name} needs each row's window: the objective passes it as "
+                "the ``row_index`` keyword ((series, window from the end) "
+                "per row of y_true)."
+            )
+        row_index = np.asarray(row_index).reshape(-1, 2)
+        if len(row_index) != n_rows:
+            raise ValueError(
+                f"Got a row_index of {len(row_index)} rows for {n_rows} "
+                "forecast windows."
+            )
+        # fev scores windows in time order: farthest from the end first.
+        from_end = row_index[:, 1]
+        self.windows = [
+            np.flatnonzero(from_end == k) for k in np.unique(from_end)[::-1]
+        ]
+
+    def sum(self, values, keep):
+        """Per-unit sum of ``values`` over the kept entries, and their count."""
+        values = np.where(keep, values, 0.0)
+        if self.unit == "cell":
+            return values.sum(axis=1), keep.sum(axis=1)
+        if self.unit == "all":
+            return values.sum().reshape(1, 1), keep.sum().reshape(1, 1)
+        totals = [values[rows].sum(axis=(0, 1)) for rows in self.windows]
+        counts = [keep[rows].sum(axis=(0, 1)) for rows in self.windows]
+        return np.stack(totals), np.stack(counts)
+
+
+def _combine(unit: str, values) -> float:
+    """Average (G, C) per-unit values into the task value."""
+    if unit == "all":
+        return float(values[0, 0])
+    if unit == "window":
+        # fev: np.mean over target dims per window, then over windows.
+        return float(np.mean([float(np.mean(per_dim)) for per_dim in values]))
+    if np.isnan(values).all():
+        return float("nan")
+    return float(np.nanmean(values))
+
+
+def _unit_values(p, metric, name, inp, contexts, seasonality, row_index):
+    """(G, C) value of a core ``metric`` per unit (see :class:`_Units`)."""
+    units = _Units(p.unit, inp.gt.shape[0], row_index, name)
+    scale = None
+    if metric.scaled:
+        if contexts is None:
+            raise ValueError(
+                f"{name} needs the per-window history: the objective passes "
+                "it as the ``contexts`` keyword (one array per row of y_true)."
+            )
+        if len(contexts) != inp.gt.shape[0]:
+            raise ValueError(
+                f"Got {len(contexts)} contexts for {inp.gt.shape[0]} forecast windows."
+            )
+        scale = seasonal_scale(contexts, inp.gt.shape[2], seasonality, p)
+    # The scale is constant over a cell: there, divide the cell's mean
+    # once, as TIME computes ``MAE / s``. Elsewhere, scale each step.
+    scale_after = metric.scaled and p.unit == "cell"
+    drop = metric.drop_nonfinite or (metric.scaled and p.scaled_nonfinite == "drop")
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        stats = metric.stat(inp)
+        if metric.kind == "ratio":
+            den, n_den = units.sum(np.abs(inp.gt), inp.valid)
+        values = []
+        for x in stats if metric.per_level else [stats]:
+            if metric.scaled and not scale_after:
+                x = x / scale[:, None, :]
+            keep = inp.valid & np.isfinite(x) if drop else inp.valid
+            total, n = units.sum(x, keep)
+            if metric.kind == "mean":
+                value = total / n
+                if scale_after:
+                    value = value / scale
+            elif p.ratio_eps is not None:
+                value = (total / n) / np.maximum(den / n_den, p.ratio_eps)
+            elif p.zero_denominator == "nan":
+                value = np.where(den > 0, total / den, np.nan)
+            else:
+                value = total / den
+            values.append(value)
+        if metric.per_level:
+            value = np.stack(values, axis=-1).mean(axis=-1)
+        else:
+            value = values[0]
+        return metric.post(value) if metric.post is not None else value
+
+
+def protocol_unit_values(
+    protocol: str,
+    metric: str,
+    y_true,
+    forecast: ForecastOutput,
+    contexts=None,
+    seasonality=1,
+    row_index=None,
+):
+    """Per-unit (G, C) values of a core ``metric`` under ``protocol``.
+
+    For ``unit="cell"`` (TIME) these are the per-(row, variate) cells
+    upstream stores. The registered metric averages them; the
+    invalid-forecast rule is not applied here.
+    """
+    p = PROTOCOLS[protocol]
+    return _unit_values(
+        p,
+        _METRICS[metric],
+        f"{protocol}_{metric}",
+        _Inputs(p, y_true, forecast),
+        contexts,
+        seasonality,
+        row_index,
+    )
+
+
+def _make_metric(p: Protocol, exposed: str, core: str):
+    name = f"{p.name}_{exposed}"
+
+    def metric(
+        y_true,
+        forecast: ForecastOutput,
+        contexts=None,
+        seasonality=1,
+        row_index=None,
+        **_,
+    ):
+        inp = _Inputs(p, y_true, forecast)
+        if p.invalid_forecast == "nan" and not inp.forecast_is_finite():
+            warnings.warn(
+                f"{name}: the forecast has NaN or inf values, which {p.label} "
+                "rejects; reporting NaN.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            return float("nan")
+        values = _unit_values(
+            p, _METRICS[core], name, inp, contexts, seasonality, row_index
+        )
+        return _combine(p.unit, values)
+
+    metric.__name__ = metric.__qualname__ = name
+    metric.__doc__ = (
+        f"``{core}`` scored as {p.label} does (see benchmark_utils.eval_protocols)."
+    )
+    return metric
+
+
+# ``<protocol>_<metric>`` → metric(y_true, forecast, contexts=None,
+# seasonality=1, row_index=None, **_), generated from the protocols.
+PROTOCOL_METRICS = {
+    f"{p.name}_{exposed}": _make_metric(p, exposed, core)
+    for p in PROTOCOLS.values()
+    for exposed, core in p.metrics
+}
+
+# Per-cell values of the cell-unit protocols (TIME), as upstream stores
+# them: ``<protocol>_<metric>_cells(y_true, forecast, contexts=None,
+# seasonality=1)`` → (rows, variates).
+PROTOCOL_CELLS = {
+    f"{p.name}_{exposed}_cells": partial(protocol_unit_values, p.name, core)
+    for p in PROTOCOLS.values()
+    if p.unit == "cell"
+    for exposed, core in p.metrics
+}
 
 
 # ---------------------------------------------------------------------------
