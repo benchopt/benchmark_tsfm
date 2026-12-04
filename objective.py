@@ -195,7 +195,7 @@ class Objective(BaseObjective):
             [
                 (i, len(cutoffs) - 1 - rank)
                 for i, cutoffs in enumerate(self.cutoff_indexes)
-                for rank in np.argsort(np.argsort(cutoffs))
+                for rank in np.argsort(cutoffs)
             ],
             dtype=np.int64,
         ).reshape(-1, 2)
