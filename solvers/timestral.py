@@ -4,9 +4,8 @@ Directly supports:
   - forecasting : zero-shot via ``TimestralForecaster.forecast``
 
 Model loading is done in ``set_objective`` (untimed). Windows are packed
-into one left-NaN-padded ``(B, V, T)`` context per call. As fev-bench's
-Timestral, ``hist_covars`` are forwarded as past covariates and
-``future_covars`` as known covariates, with the categorical columns apart.
+into one left-NaN-padded ``(B, V, T)`` context per call. ``hist_covars`` go
+as past covariates and ``future_covars`` as known ones, categories apart.
 
 References
 ----------
@@ -84,10 +83,9 @@ class Solver(BaseTSFMSolver):
         covariates: Sequence[Covariates],
         prediction_length: int,
     ) -> list[torch.Tensor]:
-        # Per window, the (rows, time) covariates of each ``forecast`` keyword,
-        # as fev-bench's Timestral: past-only over the history, known over the
-        # history and the horizon, category codes apart (target-encoded by the
-        # model). Checkpoints that cannot route known covariates skip them.
+        # Per window, the (rows, time) covariates of each ``forecast`` keyword.
+        # Category codes go apart, as the model target-encodes them.
+        # Checkpoints that cannot route known covariates skip them.
         covs = []
         for cov in covariates:
             kinds = {}

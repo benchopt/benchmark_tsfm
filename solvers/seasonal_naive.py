@@ -101,10 +101,9 @@ class Solver(BaseSolver):
     ----------
     season_length : int or "auto"
         Number of past steps to repeat. ``1`` recovers last-value
-        persistence. ``"auto"`` (the default) follows the dataset's
-        reference baseline, ``meta["baseline_seasonality"]`` and
-        ``meta["baseline_context_length"]``, and falls back to the
-        dataset's seasonality with the full history.
+        persistence. ``"auto"`` (the default) uses
+        ``meta["baseline_seasonality"]`` and ``meta["baseline_context_length"]``,
+        else the dataset's seasonality and the full history.
     """
 
     name = "SeasonalNaive"

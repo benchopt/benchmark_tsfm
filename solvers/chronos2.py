@@ -10,9 +10,8 @@ Additionally provides:
 Model loading is done in ``set_objective`` (untimed). Inference batches
 (series, cutoff) pairs into ``Chronos2Pipeline.predict_quantiles`` calls:
 the pipeline accepts a list of variable-length inputs and applies
-left-padding internally. As fev-bench's ``predict_fev``, the covariates go
-along with their target: past-only ones over the history, known ones over
-the history and the horizon, categories as strings.
+left-padding internally. Covariates go with their target as in fev-bench's
+``predict_fev``, categories as strings.
 
 References
 ----------

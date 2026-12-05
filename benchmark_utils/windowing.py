@@ -26,13 +26,11 @@ MIN_CONTEXT = 6
 
 
 def impute_nan(series: np.ndarray, history_end: int | None = None) -> np.ndarray:
-    """Impute NaN targets as gluonts LastValueImputation, used by the
-    official GIFT-Eval notebooks: forward-fill each channel, flat-fill
+    """Impute NaN as gluonts LastValueImputation: forward-fill, flat-fill
     leading NaNs with the first valid value, 0.0 for all-NaN channels.
 
-    Forward-filling is causal, flat-filling is not: leading NaNs take the
-    first valid value only when it lies before ``history_end``, else 0.0,
-    so that no held-out target is copied into a history.
+    Leading NaNs get 0.0 when the first valid value is not before
+    ``history_end``, so no held-out target leaks into a history.
 
     Parameters
     ----------
@@ -161,10 +159,8 @@ def build_forecasting_data(
     mode). Windows with fewer than ``min_context`` history steps are skipped,
     and series with no window left are dropped.
 
-    NaN targets would propagate through solver histories and metrics, so
-    they are imputed with :func:`impute_nan`. Their locations are then
-    returned as ``nan_mask``, one ``(T_i, C)`` boolean array per series,
-    for the metrics to score the observed points only.
+    NaN targets are imputed with :func:`impute_nan` and their locations
+    returned as ``nan_mask``, for the metrics to skip.
 
     ``y_train`` is ``None``: forecasting is self-supervised, so solvers
     that fine-tune carve their own (context, target) windows out of
@@ -190,8 +186,7 @@ def build_forecasting_data(
     dict
         ``X_train``, ``y_train``, ``X_test``, ``y_test`` and
         ``cutoff_indexes``, plus ``covariates`` of the kept series when given
-        and ``nan_mask`` when a target has NaN. Datasets add their
-        task-specific fields (metrics, freq, seasonality, ...) on top.
+        and ``nan_mask`` when a target has NaN.
     """
     test_len = prediction_length * n_windows
     kept = [

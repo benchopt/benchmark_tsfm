@@ -134,8 +134,7 @@ def gift_eval_seasonality(freq_alias: str) -> int:
     return seasonality if not remainder else 1
 
 
-# autogluon ``get_seasonality`` table, per pandas base alias, used by
-# fev-bench's statsforecast baselines.
+# autogluon ``get_seasonality`` table, per pandas base alias.
 _AUTOGLUON_SEASONALITIES = {
     "Y": 1, "Q": 4, "M": 12, "SM": 24, "W": 1, "D": 7, "B": 5,
     "h": 24, "min": 1440, "s": 1, "ms": 1, "us": 1, "ns": 1,
@@ -143,9 +142,8 @@ _AUTOGLUON_SEASONALITIES = {
 
 
 def autogluon_seasonality(freq_alias: str) -> int:
-    """Seasonality of autogluon's ``get_seasonality``: the table value of the
-    base alias divided by the multiplier, or 1 when the division is not
-    exact or the alias is unknown."""
+    """autogluon's ``get_seasonality``: the table value over the multiplier,
+    1 if the division is not exact or the alias unknown."""
     offset = to_offset(freq_alias)
     # Drop the anchor and the start/end suffix: QS-OCT, ME, YE-DEC, ...
     alias = offset.name.split("-")[0].rstrip("ESe")

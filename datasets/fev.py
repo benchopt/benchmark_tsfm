@@ -21,17 +21,13 @@ Each parquet row is one series; columns vary:
     on the last axis to form ``(T, C)``.
 
 ``dataset_name`` is a fev-bench task (``benchmarks/fev_bench/tasks.yaml`` in
-github.com/autogluon/fev). Its target columns, horizon, number of windows,
-minimum context and seasonality follow the task. The rolling windows match
-:mod:`datasets.monash`. Unlike fev-bench, the windows of the 4 rohlik tasks
-end at the end of each series instead of starting at their ``initial_cutoff``
-date, and the metrics are the benchmark's.
+github.com/autogluon/fev), which sets the targets, horizon, windows, minimum
+context, seasonality and covariates. Unlike fev-bench, the rohlik windows end
+at the series end instead of their ``initial_cutoff`` date.
 
-The task's covariate columns are exposed as :class:`Covariates`:
-``past_dynamic_columns`` as ``hist_covars``, ``known_dynamic_columns`` as
-``future_covars`` and ``static_columns`` as ``static_covars``. Dynamic arrays
-span the whole series. Categorical values are encoded as integer codes, and
-``hist_categorical`` / ``future_categorical`` flag the dynamic ones.
+Covariates map ``past_dynamic_columns`` to ``hist_covars``,
+``known_dynamic_columns`` to ``future_covars`` and ``static_columns`` to
+``static_covars``, with categories as integer codes.
 """
 
 import functools
@@ -64,9 +60,7 @@ _TASKS_URL = (
 _TASKS_SHA256 = "c7160f61a5e1ded66a3954ef1c514d55d13be18534b34fca817356312a6520a9"
 
 
-# Underscore of a fev-bench dataset_config that is a subdirectory of
-# autogluon/fev_datasets: before a frequency (ETT_1H -> ETT/1H) or a boomlet
-# series id (boomlet_1062 -> boomlet/1062).
+# dataset_config underscores that are HF subdirectories: ETT_1H, boomlet_1062.
 _HF_SUBDIR = re.compile(r"_(?=\d+[A-Za-z]+$)|(?<=^boomlet)_")
 
 # Context kept by fev-bench's statsforecast baselines.
@@ -74,8 +68,8 @@ BASELINE_CONTEXT_LENGTH = 1000
 
 
 def _baseline_seasonality(seasonality: int, freq: str) -> int:
-    """Season of fev-bench's Seasonal Naive: the larger of the task's and
-    the frequency's, or 1 when it exceeds the context the baseline sees."""
+    """fev-bench's Seasonal Naive season: max of the task's and the
+    frequency's, 1 if longer than the baseline context."""
     season = max(seasonality, autogluon_seasonality(freq))
     return season if season <= BASELINE_CONTEXT_LENGTH else 1
 
@@ -132,14 +126,8 @@ def _fev_bench_tasks() -> "dict[str, dict]":
 
 
 def _select_channel_cols(df, target=None, covariate_cols=()) -> "list[str]":
-    """Columns to stack as forecast channels.
-
-    The task's ``target`` (one column or a list) gives the channels. Without
-    it, an explicit ``target`` column is the sole target, as other numeric
-    array columns are exogenous covariates (e.g. the epf_* load forecasts).
-    Without either (e.g. ETT), every numeric array column that is not one of
-    the task's ``covariate_cols`` is a channel.
-    """
+    """Forecast channels: the task's ``target``, else a ``target`` column,
+    else every numeric array column but the ``covariate_cols``."""
     if target is not None:
         return [target] if isinstance(target, str) else list(target)
     if "target" in df.columns:
@@ -152,13 +140,10 @@ def _select_channel_cols(df, target=None, covariate_cols=()) -> "list[str]":
 
 
 def _encode(values) -> "tuple[np.ndarray, bool]":
-    """Float values of a covariate column, categories as integer codes, and
-    whether the column is categorical.
+    """Float values of a covariate column and whether it is categorical.
 
-    As fev, a column is categorical unless its dtype is numeric, so booleans
-    (kept as 0/1) and strings of digits are categories, coded in sorted
-    order. Callers pass the values of all series at once, so a category gets
-    the same code in every series.
+    As fev, non-numeric dtypes are categorical: booleans stay 0/1, others get
+    sorted codes. Callers pass all series at once so the codes agree.
     """
     values = pd.Series(values)
     if pd.api.types.is_bool_dtype(values):
@@ -328,8 +313,7 @@ class Dataset(BaseDataset):
                 covariates=covariates,
             ),
             task=self.task,
-            # fev-bench's aggregation, next to the pooled one of GIFT-Eval;
-            # its primary metric comes first, as benchopt's ``value``.
+            # fev_sql first: benchopt reports the first metric as ``value``.
             metrics=["fev_sql", "fev_mase", "fev_wql", *FORECASTING_METRICS],
             prediction_length=pred_len,
             freq=canonical_freq,

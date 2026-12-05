@@ -347,13 +347,8 @@ def fev_mase(
     valid_mask: np.ndarray | None = None,
     **_,
 ) -> float:
-    """MASE aggregated as fev-bench: mean over the series and horizon of
-    each window and target channel, then over channels and windows. A
-    context not longer than the season has no scale, and its errors are
-    left out, as fev.
-
-    ``series_list`` holds the full series, (T_i, C) arrays, and
-    ``cutoff_indexes`` the start of their windows.
+    """MASE aggregated as fev-bench: mean per window and channel, then over
+    channels and windows. Contexts not longer than the season are left out.
     """
     scales = _seasonal_naive_scales_per_window(
         series_list, cutoff_indexes, seasonality, nan_masks, lag1_fallback=False
@@ -361,9 +356,7 @@ def fev_mase(
     err = np.abs(y_true - _point_from_forecast(forecast)) / scales[:, None, :]
     if valid_mask is not None:
         err = np.where(valid_mask, err, np.nan)
-    # Inside a window, the masked targets and the undefined scales are NaN
-    # and left out, as fev's ``_safemean``. A channel left with no error
-    # makes the window NaN, as fev's plain mean over channels.
+    # NaN skipped within a window (fev's ``_safemean``), not across channels.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         per_window = [
@@ -383,12 +376,11 @@ def fev_sql(
     valid_mask: np.ndarray | None = None,
     **_,
 ) -> float:
-    """Scaled Quantile Loss, fev-bench's primary metric: the quantile loss
-    over the seasonal-naive scale, averaged over the quantile levels and
-    aggregated as :func:`fev_mase`.
+    """Scaled Quantile Loss: quantile loss over the seasonal-naive scale,
+    averaged over levels and aggregated as :func:`fev_mase`.
 
-    A median-only forecast scores as its copy on every level of the task:
-    over symmetric levels, ``|1{y <= q} - level|`` averages to 0.5 either way.
+    A median-only forecast scores as its copy on symmetric levels, where
+    ``|1{y <= q} - level|`` averages to 0.5.
     """
     scales = _seasonal_naive_scales_per_window(
         series_list, cutoff_indexes, seasonality, nan_masks, lag1_fallback=False
@@ -414,11 +406,8 @@ def fev_wql(
     valid_mask: np.ndarray | None = None,
     **_,
 ) -> float:
-    """WQL aggregated as fev-bench: per window and target channel, the mean
-    quantile loss over the mean ``|y|`` (floored at 1, the ``epsilon`` of
-    every fev-bench task), then averaged over channels and windows, as
-    :func:`fev_mase`.
-    """
+    """WQL aggregated as :func:`fev_mase`, with ``mean|y|`` floored at 1
+    (fev-bench's ``epsilon``)."""
     q, levels = _stacked(forecast)
     y = y_true if valid_mask is None else np.where(valid_mask, y_true, np.nan)
     ql = 2 * np.abs((y[..., None] - q) * ((y[..., None] <= q) - levels))
