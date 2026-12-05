@@ -59,8 +59,7 @@ class Dataset(BaseDataset):
     # Read by the solvers' skip without loading the data.
     task = "forecasting"
 
-    # aeon is already a requirement of the objective
-    requirements = []
+    requirements = ["pip::aeon>=1.0"]
 
     parameters = {
         "dataset_name": ["m1_yearly_dataset"],
