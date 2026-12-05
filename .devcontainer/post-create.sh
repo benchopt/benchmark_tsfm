@@ -12,8 +12,8 @@ conda create -y -n tsfm --override-channels -c conda-forge python=3.13 pip
 conda activate tsfm
 echo "conda activate tsfm" >> ~/.bashrc
 
-# benchopt from git until 1.10.1 (min_benchopt_version) is on PyPI.
-pip install git+https://github.com/benchopt/benchopt.git pre-commit
+# benchopt + pytest come from pyproject's `dev` group (single source of truth).
+pip install --group dev pre-commit
 pre-commit install
 benchopt sync-skills
 

@@ -103,7 +103,7 @@ class Dataset(BaseDataset):
     # Read by the solvers' skip without loading the data.
     task = "forecasting"
 
-    requirements = ["pip::huggingface_hub", "pip::fsspec"]
+    requirements = ["pip::huggingface-hub", "pip::fsspec"]
 
     parameters = {
         "freq": ["D", "6h", "30min"],

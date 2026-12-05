@@ -350,8 +350,8 @@ class BaseTSFMSolver(BaseSolver):
             1. embed_batch     (flat embedding + LinearProbeAdapter)
             2. time_embed_batch (mean-pooled temporal embedding + LinearProbeAdapter)
         anomaly_detection
-            1. embed_batch     (distance-from-mean score, via LinearProbeAdapter)
-            2. forecast_batch  (forecast-error score, via ForecastResidualAdapter)
+            1. forecast_batch  (forecast-error score, via ForecastResidualAdapter)
+            2. embed_batch     (distance-from-mean score, via LinearProbeAdapter)
         event_detection
             1. time_embed_batch (per-position LogReg, via _TimeEmbedEventAdapter)
             2. embed_batch      (causal-windowed LogReg, via _WindowedEventAdapter)
@@ -413,15 +413,18 @@ class BaseTSFMSolver(BaseSolver):
                 return adapter
 
             case "anomaly_detection":
+                # Datasets carry point-level labels, so scores must be
+                # point-level: the embed fallback broadcasts one score per
+                # series, not per timestep.
+                if self.can_forecast:
+                    return ForecastResidualAdapter(_SolverForecastAdapter(self))
                 if self.can_embed:
                     encoder = _SolverEmbedEncoder(self)
                     adapter = LinearProbeAdapter(encoder, task="anomaly_detection")
                     adapter.fit(self.X_train, self.y_train)
                     return adapter
-                if self.can_forecast:
-                    return ForecastResidualAdapter(_SolverForecastAdapter(self))
                 raise NotImplementedError(
-                    f"{self.name} must implement embed_batch or forecast_batch "
+                    f"{self.name} must implement forecast_batch or embed_batch "
                     "for task='anomaly_detection'"
                 )
 
