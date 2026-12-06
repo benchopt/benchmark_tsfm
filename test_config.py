@@ -24,7 +24,6 @@ _CI_FLAKY_DATASETS = {
     "ucr",
     "mitdb",
     "openeeg",
-    "bnci2014_001",
     "hgd",
     "sleepphysionet",
 }
