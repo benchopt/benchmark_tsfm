@@ -14,3 +14,11 @@ line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "F"]
+
+[tool.pyright]
+include = ["benchmark_utils", "datasets", "solvers", "objective.py"]
+typeCheckingMode = "basic"
+# benchopt sets `parameters` as instance attributes and lets subclasses
+# override the `name` property, neither of which pyright can follow.
+reportAssignmentType = false
+reportAttributeAccessIssue = false

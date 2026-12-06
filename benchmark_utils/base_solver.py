@@ -286,11 +286,10 @@ class BaseTSFMSolver(BaseSolver):
         forward call, 128 unless the subclass declares it as a parameter.
     """
 
-    supported_tasks: set[TaskType]
     task: TaskType
 
     X_train: Sequence[np.ndarray]
-    y_train: Sequence[np.ndarray]
+    y_train: Sequence[np.ndarray] | None
     meta: dict[str, Any]
 
     model: Any
@@ -430,6 +429,7 @@ class BaseTSFMSolver(BaseSolver):
                 )
 
             case "event_detection":
+                assert self.y_train is not None, "event_detection needs y_train"
                 if self.can_time_embed:
                     adapter = _TimeEmbedEventAdapter(self)
                     adapter.fit(self.X_train, self.y_train)
