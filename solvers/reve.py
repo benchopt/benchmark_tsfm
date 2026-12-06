@@ -4,11 +4,14 @@ REVE embeds each patch of each channel with the 3D position of its electrode,
 so it takes any montage of monopolar 10-20 electrodes, named by the EEG
 datasets' ``ch_names``. Bipolar derivations have no single position, so
 those datasets are skipped. Windows are resampled to 200 Hz, the rate of its
-pretraining. The embedding of a window is the mean of its tokens over time,
-one per channel, and a linear probe classifies it.
+pretraining, and divided by 100, the default scaling of REVE's downstream
+evaluation (its pretraining z-scores whole recordings, so there is no unit to
+match). Their tokens are pooled into one embedding as set by ``pooler``, and
+a linear probe classifies it.
 
 References:
     https://huggingface.co/brain-bzh/reve-base
+    https://arxiv.org/abs/2510.21585
     https://github.com/braindecode/OpenEEGBench
 """
 
@@ -16,14 +19,29 @@ import numpy as np
 import torch
 from braindecode.models import REVE
 
+from benchmark_utils.adapters import POOLERS
 from benchmark_utils.base_solver import BaseTSFMSolver
 from benchmark_utils.eeg import resample
 
 REVE_SFREQ = 200
+UV_SCALE = 100.0
 
 
 class Solver(BaseTSFMSolver):
-    """REVE frozen encoder with a linear probe."""
+    """REVE frozen encoder with a linear probe.
+
+    Parameters
+    ----------
+    checkpoint : str
+        Hugging Face repository of the pretrained weights.
+    pooler : {"mean", "max", "last", "flatten"}
+        "mean", "max" and "last" pool the tokens of each channel over time
+        with the shared ``POOLERS`` (C * D features), as the other foundation
+        models. "flatten" keeps every token (C * P * D), the REVE paper's
+        linear probing without pooling.
+    batch_size : int
+        Number of windows per forward pass.
+    """
 
     name = "REVE"
 
@@ -31,6 +49,7 @@ class Solver(BaseTSFMSolver):
 
     parameters = {
         "checkpoint": ["brain-bzh/reve-base"],
+        "pooler": ["mean"],
         "batch_size": [64],
     }
 
@@ -64,18 +83,19 @@ class Solver(BaseTSFMSolver):
         return model.to(device).eval()
 
     def embed_batch(self, inputs):
+        pooler = None if self.pooler == "flatten" else POOLERS[self.pooler]()
         results = []
         for i in range(0, len(inputs), self.batch_size):
             x = torch.stack(inputs[i : i + self.batch_size]).float().numpy()
             x = resample(x.transpose(0, 2, 1), self.meta["sfreq"], REVE_SFREQ)
-            x = torch.from_numpy(np.ascontiguousarray(x)).float().to(self.device)
-            # Per-window z-score clipped at 15 sigma, as in REVE's pretraining.
-            mean = x.mean(dim=(1, 2), keepdim=True)
-            std = x.std(dim=(1, 2), keepdim=True).clamp_min(1e-10)
-            x = ((x - mean) / std).clamp(-15, 15)
+            x = torch.from_numpy(np.ascontiguousarray(x) / UV_SCALE)
+            x = x.float().to(self.device)
             with torch.no_grad():
-                tokens = self.model(x, return_features=True)["features"]
-            # (B, C, n_patches, D) -> (B, C * D)
-            emb = tokens.mean(dim=2).flatten(1).cpu().numpy().astype(np.float32)
+                tokens = self.model(x, return_features=True)["features"]  # (B, C, P, D)
+            tokens = tokens.cpu().numpy()
+            if pooler is not None:
+                # (B, C, P, D) -> (B, P, C, D), the poolers' convention -> (B, C, D)
+                tokens = pooler.pool(tokens.transpose(0, 2, 1, 3))
+            emb = tokens.reshape(len(tokens), -1)
             results.extend(torch.from_numpy(row) for row in emb)
         return results
