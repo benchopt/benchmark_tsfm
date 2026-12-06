@@ -32,8 +32,6 @@ class Dataset(BaseDataset):
     ----------
     train_ratio : float
         Fraction of the subjects in the training set.
-    seed : int
-        Seed of the subject split.
     debug : bool
         If True, load only the first 2 subjects.
     """
@@ -46,7 +44,6 @@ class Dataset(BaseDataset):
 
     parameters = {
         "train_ratio": [0.8],
-        "seed": [42],
         "debug": [False],
     }
 
@@ -84,7 +81,7 @@ class Dataset(BaseDataset):
             y.append([label for _, label, _ in windows])
         raw = dataset.datasets[0].raw
         return dict(
-            **split_subjects(X, y, self.train_ratio, self.seed),
+            **split_subjects(X, y, self.train_ratio, self.get_seed()),
             task=self.task,
             metrics=["accuracy", "balanced_accuracy", "f1_weighted"],
             n_classes=4,

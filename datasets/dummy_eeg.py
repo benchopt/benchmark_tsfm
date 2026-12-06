@@ -23,7 +23,6 @@ class Dataset(BaseDataset):
 
     # ``debug`` is accepted and ignored, the dataset is already tiny.
     parameters = {
-        "random_state": [0],
         "debug": [False],
     }
 
@@ -36,7 +35,7 @@ class Dataset(BaseDataset):
         return {"n_classes": 2, "multivariate": True, "modality": "eeg"}
 
     def get_data(self):
-        rng = np.random.default_rng(self.random_state)
+        rng = np.random.default_rng(self.get_seed())
         t = np.arange(int(SFREQ)) / SFREQ
         occipital = np.isin(CH_NAMES, ["O1", "O2"])
 
