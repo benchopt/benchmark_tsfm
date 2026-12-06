@@ -164,11 +164,13 @@ def test_unsupported_tasks(solver, task):
     assert task not in solver.supported_tasks
 
 
-def test_unknown_version_fails_to_load(make_solver):
+def test_unknown_version_fails(make_solver):
     solver = make_solver("2.5")
     solver.version = "1.0"
     with pytest.raises(ValueError, match="Unsupported TimesFM version"):
         solver.load_model("cpu", torch.float32)
+    with pytest.raises(ValueError, match="Unsupported TimesFM version"):
+        solver.forecast_batch([torch.ones(4, 1)], [], 2)
 
 
 # TimesFM 2.5

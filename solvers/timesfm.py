@@ -70,23 +70,25 @@ class Solver(BaseTSFMSolver):
 
     def load_model(self, device, dtype):
         # TimesFM runs in float32 regardless of the requested dtype.
-        if self.version == "3.0":
-            return TimesFM3Evaluator.from_pretrained(
-                self.checkpoint,
-                device=device,
-                revision=self.revision,
-                per_core_batch_size=self.batch_size,
-            )
-        if self.version != "2.5":
-            raise ValueError(f"Unsupported TimesFM version {self.version!r}")
-        # TimesFM 2.5 picks cuda:0 or CPU itself.
-        model = TimesFM_2p5_200M_torch.from_pretrained(
-            self.checkpoint, revision=self.revision, torch_compile=False
-        )
-        # Inference runs on one device; otherwise TimesFM pads every batch to
-        # batch_size * torch.cuda.device_count() inputs.
-        model.model.device_count = 1
-        return model
+        match self.version:
+            case "2.5":
+                # TimesFM 2.5 picks cuda:0 or CPU itself.
+                model = TimesFM_2p5_200M_torch.from_pretrained(
+                    self.checkpoint, revision=self.revision, torch_compile=False
+                )
+                # Inference runs on one device; otherwise TimesFM pads every
+                # batch to batch_size * torch.cuda.device_count() inputs.
+                model.model.device_count = 1
+                return model
+            case "3.0":
+                return TimesFM3Evaluator.from_pretrained(
+                    self.checkpoint,
+                    device=device,
+                    revision=self.revision,
+                    per_core_batch_size=self.batch_size,
+                )
+            case _:
+                raise ValueError(f"Unsupported TimesFM version {self.version!r}")
 
     def forecast_batch(self, inputs, covariates, prediction_length):
         """Return one (horizon, channels, 9 quantiles) tensor per input history."""
@@ -97,10 +99,13 @@ class Solver(BaseTSFMSolver):
         if not histories:
             return []
 
-        if self.version == "3.0":
-            quantiles = self._forecast_3p0(histories, prediction_length)
-        else:
-            quantiles = self._forecast_2p5(histories, prediction_length)
+        match self.version:
+            case "2.5":
+                quantiles = self._forecast_2p5(histories, prediction_length)
+            case "3.0":
+                quantiles = self._forecast_3p0(histories, prediction_length)
+            case _:
+                raise ValueError(f"Unsupported TimesFM version {self.version!r}")
         if not all(np.isfinite(q).all() for q in quantiles):
             raise ValueError("TimesFM produced non-finite quantile forecasts")
         return [torch.from_numpy(q.transpose(1, 0, 2).copy()) for q in quantiles]
