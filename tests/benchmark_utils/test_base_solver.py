@@ -8,7 +8,8 @@ from benchopt.utils.parametrized_name_mixin import ParametrizedNameMixin
 from benchmark_utils.base_solver import BaseTSFMSolver
 
 pytestmark = pytest.mark.skipif(
-    "soft" not in inspect.signature(ParametrizedNameMixin._release_state).parameters,
+    not hasattr(ParametrizedNameMixin, "_release_state")
+    or "soft" not in inspect.signature(ParametrizedNameMixin._release_state).parameters,
     reason="benchopt without keep_state",
 )
 
