@@ -1,7 +1,7 @@
 """TimesFM 2.5 and 3.0 zero-shot forecasting.
 
 Weights are loaded in set_objective (untimed); no training is performed.
-``version`` selects the model class, and the checkpoint must match it.
+``version`` selects the model class and its Hugging Face checkpoint.
 Covariates are not used. Classification and detection tasks are unsupported.
 Histories that are empty or contain infinite values are rejected.
 
@@ -43,10 +43,7 @@ class Solver(BaseTSFMSolver):
     requirements = ["pip::timesfm[torch]>=3"]
 
     parameters = {
-        "version, checkpoint": [
-            ("2.5", "google/timesfm-2.5-200m-pytorch"),
-            ("3.0", "google/timesfm-3.0-pytorch"),
-        ],
+        "version": ["2.5", "3.0"],
         "revision": [None],
         "context_length": [15360],
         "batch_size": [16],
@@ -62,7 +59,7 @@ class Solver(BaseTSFMSolver):
 
     @property
     def model_id(self):
-        return f"{self.version}:{self.checkpoint}@{self.revision}"
+        return f"TimesFM-{self.version}@{self.revision}"
 
     @property
     def quantile_levels(self):
@@ -74,7 +71,9 @@ class Solver(BaseTSFMSolver):
             case "2.5":
                 # TimesFM 2.5 picks cuda:0 or CPU itself.
                 model = TimesFM_2p5_200M_torch.from_pretrained(
-                    self.checkpoint, revision=self.revision, torch_compile=False
+                    "google/timesfm-2.5-200m-pytorch",
+                    revision=self.revision,
+                    torch_compile=False,
                 )
                 # Inference runs on one device; otherwise TimesFM pads every
                 # batch to batch_size * torch.cuda.device_count() inputs.
@@ -82,7 +81,7 @@ class Solver(BaseTSFMSolver):
                 return model
             case "3.0":
                 return TimesFM3Evaluator.from_pretrained(
-                    self.checkpoint,
+                    "google/timesfm-3.0-pytorch",
                     device=device,
                     revision=self.revision,
                     per_core_batch_size=self.batch_size,

@@ -73,13 +73,10 @@ def make_solver(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     parameters = module.Solver.parameters
-    checkpoints = dict(parameters["version, checkpoint"])
-    defaults = {k: v[0] for k, v in parameters.items() if "," not in k}
+    defaults = {k: v[0] for k, v in parameters.items() if k != "version"}
 
     def make(version):
-        solver = module.Solver(
-            version=version, checkpoint=checkpoints[version], **defaults
-        )
+        solver = module.Solver(version=version, **defaults)
         solver.model = Fake3p0() if version == "3.0" else Fake2p5()
         return solver
 
