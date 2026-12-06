@@ -1,14 +1,30 @@
-"""TimesFM 2.5 zero-shot forecasting with independent target channels.
+"""TimesFM 2.5 and 3.0 zero-shot forecasting.
 
 Weights are loaded in set_objective (untimed); no training is performed.
-The wrapper truncates histories and delegates padding and interpolation of
-partially missing histories to TimesFM. Empty, all-missing, and infinite-valued
-channels are rejected after truncation. Dataset loaders handle any benchmark
-imputation policy; this solver does not fill missing values itself.
+``version`` selects the model class and its Hugging Face checkpoint.
+Covariates are not used. Classification and detection tasks are unsupported.
+Histories that are empty or contain infinite values are rejected.
 
-Each target channel is forecast independently. Covariates are not used.
-Dataset splits, metric formulas and seasonal scaling belong to the benchmark,
-not to this solver. Classification and detection tasks are unsupported.
+TimesFM 2.5 forecasts each channel independently with the GIFT-Eval
+inference profile. Leading missing values are dropped before a channel is
+truncated to context_length; TimesFM pads it and interpolates the remaining
+gaps, and all-missing channels are rejected. Each forecast_batch call sizes
+the model buffer to its longest history, so batch composition can slightly
+affect forecasts. The continuous quantile head supports horizons up to 1024;
+use_continuous_quantile_head=False selects autoregressive quantiles for
+longer horizons. Lookback plus horizon, rounded up to 128, must not exceed
+16384: TimesFM raises otherwise.
+
+TimesFM 3.0 runs through upstream's TimesFM3Evaluator with its benchmark
+defaults: flip-symmetric averaging, non-negative clamping of non-negative
+histories and sorted quantiles. Upstream also pads histories, trims leading
+missing values and interpolates the rest. With univariate=False the channels
+of a series are forecast jointly with variate attention, in chunks of at most
+32; univariate=True forecasts each channel independently. Context is limited
+to 15360 steps, and single-pass decoding has no fixed horizon limit.
+
+Older checkpoints (TimesFM 1.0 / 2.0) need ``timesfm<2``, which requires
+Python < 3.12 and cannot be installed next to this package: unsupported.
 
 Reference: https://github.com/google-research/timesfm
 """
@@ -16,48 +32,23 @@ Reference: https://github.com/google-research/timesfm
 import numpy as np
 import torch
 from timesfm import ForecastConfig, TimesFM_2p5_200M_torch
+from timesfm3 import TimesFM3Evaluator
 
 from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
 class Solver(BaseTSFMSolver):
-    """TimesFM 2.5 with float32 inference and optional continuous quantiles.
-
-    context_length is the maximum lookback: only the latest context_length
-    real observations are retained from each history. Histories may have any
-    positive length: a history of 65 observations is valid. Only the configured
-    lookback limit must be a positive multiple of the 32-step input patch.
-
-    prepared_context_length is the internal buffer length for one batch: the
-    longest retained history, rounded up to a multiple of the 32-step patch.
-    For histories of length 40 and 65, it is 96. TimesFM left-pads them with
-    56 and 31 masked zeros respectively; these are not real observations.
-
-    The continuous quantile head reserves 1024 forecast steps, even for a shorter
-    requested horizon. Thus the default lookback is 15360 = 16384 - 1024.
-    Horizons above 1024 require use_continuous_quantile_head=False, which selects
-    autoregressive quantiles. In that mode the allocated horizon is rounded up
-    to a multiple of 128. Configured lookback plus allocated horizon must not
-    exceed 16384 in either mode.
-
-    Normalization, positivity handling, flip averaging and quantile-crossing
-    correction follow the GIFT-Eval inference profile. Adapting the buffer to
-    each batch means batch size can affect forecasts. These settings alone do
-    not reproduce an official evaluation's horizons, windows or metric rules.
-    The checkpoint must use the TimesFM 2.5 architecture loaded below; changing
-    its name does not add support for other TimesFM model versions.
-    """
-
-    name = "TimesFM-2.5"
-    requirements = ["pip::timesfm[torch]==2.0.2"]
-    sampling_strategy = "run_once"
+    name = "TimesFM"
+    requirements = ["pip::timesfm[torch]>=3"]
 
     parameters = {
-        "checkpoint": ["google/timesfm-2.5-200m-pytorch"],
+        "version": ["2.5", "3.0"],
         "revision": [None],
         "context_length": [15360],
         "batch_size": [16],
-        "use_continuous_quantile_head": [True],
+        "use_continuous_quantile_head": [True],  # TimesFM 2.5 only
+        "univariate": [False],  # TimesFM 3.0 only
     }
 
     test_config = {"context_length": 64, "batch_size": 1}
@@ -68,62 +59,71 @@ class Solver(BaseTSFMSolver):
 
     @property
     def model_id(self):
-        return f"{self.checkpoint}@{self.revision}"
+        return f"TimesFM-{self.version}@{self.revision}"
 
-    def _validate_config(self, prediction_length):
-        """Check capacity before loading weights or preparing inference buffers."""
-        if self.context_length <= 0 or self.context_length % 32:
-            raise ValueError("context_length must be a positive multiple of 32")
-        if self.batch_size < 1:
-            raise ValueError("batch_size must be positive")
-        if prediction_length < 1:
-            raise ValueError("prediction_length must be positive")
-        allocated_horizon = (
-            1024 if self.use_continuous_quantile_head
-            else ((prediction_length + 127) // 128) * 128
-        )
-        if self.context_length + allocated_horizon > 16384:
-            raise ValueError("context_length + rounded horizon must not exceed 16384")
-        if self.use_continuous_quantile_head and prediction_length > 1024:
-            raise ValueError("continuous quantile head requires a horizon <= 1024")
-
-    def skip(self, task, **meta):
-        """Reject unsupported tasks or capacity settings using objective data.
-
-        This data-based hook is accepted by Benchopt 1.10.1 and older releases.
-        Do not forward its arguments to BaseTSFMSolver.skip: newer benchmark
-        bases use skip(self), whereas earlier bases accept task metadata.
-        """
-        if task not in self.supported_tasks:
-            return True, f"{self.name} solver does not support task={task!r}"
-        try:
-            self._validate_config(meta.get("prediction_length", 1))
-        except ValueError as exc:
-            return True, str(exc)
-        return False, None
+    @property
+    def quantile_levels(self):
+        return CANONICAL_QUANTILE_LEVELS
 
     def load_model(self, device, dtype):
-        # This upstream API selects CUDA/CPU itself and forecasts in float32.
-        model = TimesFM_2p5_200M_torch.from_pretrained(
-            self.checkpoint, revision=self.revision, torch_compile=False
-        )
-        model.model.to(device=device, dtype=torch.float32).eval()
-        return model
+        # TimesFM runs in float32 regardless of the requested dtype.
+        match self.version:
+            case "2.5":
+                # TimesFM 2.5 picks cuda:0 or CPU itself.
+                model = TimesFM_2p5_200M_torch.from_pretrained(
+                    "google/timesfm-2.5-200m-pytorch",
+                    revision=self.revision,
+                    torch_compile=False,
+                )
+                # Inference runs on one device; otherwise TimesFM pads every
+                # batch to batch_size * torch.cuda.device_count() inputs.
+                model.model.device_count = 1
+                return model
+            case "3.0":
+                return TimesFM3Evaluator.from_pretrained(
+                    "google/timesfm-3.0-pytorch",
+                    device=device,
+                    revision=self.revision,
+                    per_core_batch_size=self.batch_size,
+                )
+            case _:
+                raise ValueError(f"Unsupported TimesFM version {self.version!r}")
 
-    def set_objective(self, X_train, y_train, task, **meta):
-        """Reuse cached weights and prepare the requested forecast horizon."""
-        horizon = meta.get("prediction_length", 1)
-        self._validate_config(horizon)
-        super().set_objective(X_train, y_train, task, **meta)
-        self.dtype = torch.float32
-        self._prepare_forecast(self.context_length, horizon)
+    def forecast_batch(self, inputs, covariates, prediction_length):
+        """Return one (horizon, channels, 9 quantiles) tensor per input history."""
+        histories = [inp.numpy() for inp in inputs]
+        for x in histories:
+            if not x.size or np.isinf(x).any():
+                raise ValueError("TimesFM history is empty or contains Inf")
+        if not histories:
+            return []
 
-    def _prepare_forecast(self, prepared_context_length, horizon):
-        """Configure TimesFM's buffers; compile() here is not torch compilation."""
+        match self.version:
+            case "2.5":
+                quantiles = self._forecast_2p5(histories, prediction_length)
+            case "3.0":
+                quantiles = self._forecast_3p0(histories, prediction_length)
+            case _:
+                raise ValueError(f"Unsupported TimesFM version {self.version!r}")
+        if not all(np.isfinite(q).all() for q in quantiles):
+            raise ValueError("TimesFM produced non-finite quantile forecasts")
+        return [torch.from_numpy(q.transpose(1, 0, 2).copy()) for q in quantiles]
+
+    def _forecast_2p5(self, histories, horizon):
+        """Forecast flattened channels; return one (C, H, Q) array per history."""
+        channels = []
+        for x in histories:
+            for col in x.T:
+                col = col[np.argmax(~np.isnan(col)) :][-self.context_length :]
+                if np.isnan(col).all():
+                    raise ValueError("TimesFM history has an all-missing channel")
+                channels.append(col)
+
+        # TimesFM rounds max_context up to 32 and max_horizon up to 128.
         self.model.compile(
             ForecastConfig(
-                max_context=prepared_context_length,
-                max_horizon=1024 if self.use_continuous_quantile_head else horizon,
+                max_context=max(len(c) for c in channels),
+                max_horizon=horizon,
                 per_core_batch_size=self.batch_size,
                 normalize_inputs=True,
                 use_continuous_quantile_head=self.use_continuous_quantile_head,
@@ -132,66 +132,23 @@ class Solver(BaseTSFMSolver):
                 fix_quantile_crossing=True,
             )
         )
+        _, quantiles = self.model.forecast(horizon=horizon, inputs=channels)
+        # Component 0 is the mean; components 1 through 9 are q0.1 to q0.9.
+        quantiles = np.asarray(quantiles)[..., 1:]
+        return np.split(quantiles, np.cumsum([x.shape[1] for x in histories])[:-1])
 
-    @property
-    def quantile_levels(self):
-        return tuple(q / 10 for q in range(1, 10))
-
-    def forecast_batch(self, inputs, covariates, prediction_length):
-        """Return one (horizon, channels, 9 quantiles) tensor per input history.
-
-        The base adapter supplies histories cut off before their future targets.
-        Flatten channels for univariate inference, then restore their original
-        series/channel order. The upstream mean (component 0) is discarded;
-        components 1 through 9 are quantiles 0.1 through 0.9.
-        """
-        self._validate_config(prediction_length)
-        channels, channel_counts = [], []
-        for inp in inputs:
-            x = inp.detach().float().cpu().numpy()
-            if x.ndim == 1:
-                x = x[:, None]
-            if x.ndim != 2 or not x.shape[0] or not x.shape[1]:
-                raise ValueError("TimesFM expects nonempty (time, channel) histories")
-            x = x[-self.context_length :]
-            if np.isinf(x).any() or np.isnan(x).all(axis=0).any():
-                raise ValueError(
-                    "TimesFM history contains Inf or an all-missing channel"
-                )
-            channel_counts.append(x.shape[1])
-            channels.extend(x[:, c].copy() for c in range(x.shape[1]))
-
-        if not channels:
-            return []
-
-        predictions = []
-        for start in range(0, len(channels), self.batch_size):
-            batch = channels[start : start + self.batch_size]
-            n_channels = len(batch)  # Upstream may append padding inputs to batch.
-            # Shared buffer size, distinct from the lookback limit above.
-            # TimesFM adds masked padding; the histories stay unpadded here.
-            longest_history_length = max(len(x) for x in batch)
-            prepared_context_length = ((longest_history_length + 31) // 32) * 32
-            self._prepare_forecast(
-                min(self.context_length, prepared_context_length), prediction_length
+    def _forecast_3p0(self, histories, horizon):
+        """Forecast (C, T) contexts; return one (C, H, Q) array per history."""
+        contexts = [x[-self.context_length :].T for x in histories]
+        # Upstream batches only contexts with equal channel counts.
+        groups = {}
+        for i, ctx in enumerate(contexts):
+            groups.setdefault(0 if self.univariate else len(ctx), []).append(i)
+        quantiles = [None] * len(contexts)
+        for idx in groups.values():
+            outputs = self.model.predict_batch(
+                [contexts[i] for i in idx], horizon, univariate=self.univariate
             )
-            _, quantiles = self.model.forecast(horizon=prediction_length, inputs=batch)
-            quantiles = np.asarray(quantiles)
-            expected = (n_channels, prediction_length, 10)
-            if quantiles.shape != expected:
-                raise ValueError(
-                    f"TimesFM returned {quantiles.shape}; expected {expected}"
-                )
-            # Component 0 is the mean; components 1:10 are q0.1 through q0.9.
-            quantiles = quantiles[..., 1:]
-            if not np.isfinite(quantiles).all():
-                raise ValueError("TimesFM produced non-finite quantile forecasts")
-            predictions.append(quantiles)
-
-        flat = np.concatenate(predictions, axis=0)  # (total_channels, H, Q)
-        results, offset = [], 0
-        for count in channel_counts:
-            forecast = flat[offset : offset + count].transpose(1, 0, 2)
-            results.append(torch.from_numpy(forecast.copy()).float())  # (H, C, Q)
-            offset += count
-        return results
+            for i, out in zip(idx, outputs):
+                quantiles[i] = out.quantiles
+        return quantiles
