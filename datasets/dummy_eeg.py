@@ -35,7 +35,8 @@ class Dataset(BaseDataset):
         return {"n_classes": 2, "multivariate": True, "modality": "eeg"}
 
     def get_data(self):
-        rng = np.random.default_rng(self.get_seed())
+        seed = self.get_seed(use_dataset=True, use_repetition=True)
+        rng = np.random.default_rng(seed)
         t = np.arange(int(SFREQ)) / SFREQ
         occipital = np.isin(CH_NAMES, ["O1", "O2"])
 

@@ -84,8 +84,9 @@ class Dataset(BaseDataset):
             X.append([x.T.astype(np.float32) for x, _, _ in windows])
             y.append([label for _, label, _ in windows])
         raw = dataset.datasets[0].raw
+        seed = self.get_seed(use_dataset=True, use_repetition=True)
         return dict(
-            **split_subjects(X, y, self.train_ratio, self.get_seed()),
+            **split_subjects(X, y, self.train_ratio, seed),
             task=self.task,
             metrics=["accuracy", "balanced_accuracy", "f1_weighted"],
             n_classes=5,
