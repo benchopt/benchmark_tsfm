@@ -306,6 +306,12 @@ class BaseTSFMSolver(BaseSolver):
     # solver runs on another dataset, and frees them with the solver.
     keep_state = ("model", "_loaded_model_id")
 
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__()
+        # model/_loaded_model_id are deliberately not reset here: they are kept.
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+
     @property
     @abstractmethod
     def supported_tasks(self) -> set[TaskType]:
