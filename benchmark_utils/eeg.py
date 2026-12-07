@@ -13,9 +13,15 @@ import numpy as np
 from scipy.interpolate import interp1d
 from scipy.signal import resample_poly
 
+# 10-10 electrodes from coarse to fine, so the first ones of any count spread
+# over the scalp: a single channel is Cz, three are the motor strip C3, Cz, C4.
 STAND_IN_CHANNELS = [
-    "Fp1", "Fp2", "F7", "F3", "Fz", "F4", "F8", "T7", "C3", "Cz",
-    "C4", "T8", "P7", "P3", "Pz", "P4", "P8", "O1", "O2",
+    "Cz", "C3", "C4", "Fz", "Pz", "O1", "O2", "F3", "F4", "P3", "P4", "T7", "T8",
+    "Fp1", "Fp2", "F7", "F8", "P7", "P8", "FCz", "CPz", "Oz", "AFz", "POz", "Fpz",
+    "FC3", "FC4", "CP3", "CP4", "AF3", "AF4", "PO3", "PO4", "C1", "C2", "C5", "C6",
+    "F1", "F2", "P1", "P2", "FC1", "FC2", "CP1", "CP2", "FC5", "FC6", "CP5", "CP6",
+    "AF7", "AF8", "PO7", "PO8", "FT7", "FT8", "TP7", "TP8", "F5", "F6", "P5", "P6",
+    "T9", "T10", "Iz",
 ]  # fmt: skip
 STAND_IN_STEP = 200  # stand-in lengths are multiples of CBraMod's patch
 
