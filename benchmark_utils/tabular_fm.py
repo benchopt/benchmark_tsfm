@@ -22,6 +22,7 @@ from sklearn.base import clone
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer
 from tabicl.forecast import TabICLForecaster
+from tabicl.forecast._dispatch import SeriesDispatcher
 from tabicl.forecast._engine import ForecastEngine
 
 from benchmark_utils.base_solver import BaseTSFMSolver
@@ -55,19 +56,35 @@ def to_tabular(X, length=None):
     return arr
 
 
+class _SharedGPUDispatcher(SeriesDispatcher):
+    """tabicl's SeriesDispatcher with several loky workers per GPU."""
+
+    def _run_gpu_batch(self, train_tsdf, test_tsdf, gpu_id, **kwargs):
+        gpu_id %= torch.cuda.device_count()  # tabicl assumes one worker per GPU
+        return super()._run_gpu_batch(train_tsdf, test_tsdf, gpu_id, **kwargs)
+
+
 class _RegressorEngine(ForecastEngine):
     """tabicl ForecastEngine that fits a given regressor on each series.
 
-    Only the per-series inference routine changes. tabicl's SeriesDispatcher
-    runs it on each series in loky processes (up to 8 on CPU, one per GPU
-    with several GPUs) or in the main process on a single GPU. The engine is
-    pickled to those processes, so the regressor must be unfitted.
+    Only the per-series inference routine changes. It runs on each series in
+    loky processes, ``WORKERS_PER_GPU`` per GPU, or up to 8 on CPU. The engine
+    is pickled to those processes, so the regressor must be unfitted.
     """
+
+    # A per-series fit uses a small part of a GPU and spends time loading the
+    # checkpoint, so several workers share each GPU.
+    WORKERS_PER_GPU = 8
 
     def __init__(self, regressor, predict_quantiles):
         super().__init__()
         self._regressor = regressor
         self._predict_quantiles = predict_quantiles
+        if torch.cuda.is_available():
+            self._dispatcher = _SharedGPUDispatcher(
+                self._inference_routine,
+                num_workers=self.WORKERS_PER_GPU * torch.cuda.device_count(),
+            )
 
     def _inference_routine(self, train_X, train_y, test_X, quantiles=None):
         # Fit a clone so the template never carries fitted weights.
