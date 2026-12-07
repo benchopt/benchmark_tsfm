@@ -25,9 +25,9 @@ def test_model_id():
     )
 
 
-def test_forecasting_only():
+def test_supported_tasks():
     solver = Solver.get_instance()
-    assert solver.supported_tasks == {"forecasting"}
+    assert solver.supported_tasks == {"forecasting", "classification"}
 
 
 NATIVE_FAN = tuple(

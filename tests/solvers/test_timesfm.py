@@ -154,9 +154,7 @@ def test_future_changes_do_not_affect_any_cutoff(solver):
         )
 
 
-@pytest.mark.parametrize(
-    "task", ["classification", "anomaly_detection", "event_detection"]
-)
+@pytest.mark.parametrize("task", ["anomaly_detection", "event_detection"])
 def test_unsupported_tasks(solver, task):
     assert task not in solver.supported_tasks
 

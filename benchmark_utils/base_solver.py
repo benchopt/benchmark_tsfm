@@ -26,6 +26,34 @@ TaskType = Literal[
 # ---------------------------------------------------------------------------
 
 
+def embed_in_batches(inputs, embed, batch_size):
+    """Run ``embed`` on stacks of equal-shape inputs, in the order of ``inputs``.
+
+    ``embed`` maps a ``(B, T, C)`` tensor to ``B`` outputs. When a stack runs
+    out of GPU memory, the batch size of its shape is halved for the rest.
+    """
+    groups = {}
+    for i, x in enumerate(inputs):
+        groups.setdefault(tuple(x.shape), []).append(i)
+    results = [None] * len(inputs)
+    for idxs in groups.values():
+        size = batch_size
+        while idxs:
+            chunk = idxs[:size]
+            try:
+                outputs = embed(torch.stack([inputs[i] for i in chunk]))
+            except torch.OutOfMemoryError:
+                if len(chunk) == 1:
+                    raise
+                torch.cuda.empty_cache()
+                size = len(chunk) // 2
+                continue
+            for i, out in zip(chunk, outputs):
+                results[i] = out
+            idxs = idxs[len(chunk) :]
+    return results
+
+
 class _SolverForecastAdapter(BaseTSFMAdapter):
     """Wraps BaseTSFMSolver.forecast() as a BaseTSFMAdapter."""
 
