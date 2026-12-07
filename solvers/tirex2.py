@@ -52,6 +52,8 @@ class Solver(BaseTSFMSolver):
         return f"NX-AI/TiRex-{self.version}"
 
     def load_model(self, device, dtype):
+        # TiRex-2 compiles some layers: run them eagerly where compiling fails.
+        torch._dynamo.config.suppress_errors = True
         return load_model(self.model_id, device=torch.device(device).type)
 
     @property
