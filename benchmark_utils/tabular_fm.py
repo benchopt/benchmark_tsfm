@@ -24,7 +24,7 @@ from sklearn.preprocessing import FunctionTransformer
 from tabicl.forecast import TabICLForecaster
 from tabicl.forecast._engine import ForecastEngine
 
-from benchmark_utils.base_solver import BaseTSFMSolver, to_length
+from benchmark_utils.base_solver import BaseTSFMSolver
 from benchmark_utils.forecasting_constants import (
     CANONICAL_QUANTILE_LEVELS,
     safe_freq,
@@ -37,13 +37,18 @@ SYNTH_TS_START = "2000-01-01"
 def to_tabular(X, length=None):
     """Flatten a list of ``(T, C)`` samples into an ``(N, T*C)`` matrix.
 
-    ``length``, when given, interpolates every sample to that many steps.
+    ``length``, when given, aligns the samples on their end: shorter ones are
+    left-padded with NaN, which the tabular models read as missing features.
     """
     if length is not None:
-        X = [
-            to_length(x if np.ndim(x) == 2 else np.asarray(x)[:, None], length)
-            for x in X
-        ]
+        padded = []
+        for x in X:
+            x = np.asarray(x, dtype=np.float32)[-length:]
+            x = x if x.ndim == 2 else x[:, None]
+            padded.append(
+                np.pad(x, ((length - len(x), 0), (0, 0)), constant_values=np.nan)
+            )
+        X = padded
     arr = np.asarray(X, dtype=np.float32)  # (N, T) or (N, T, C)
     if arr.ndim == 3:
         arr = arr.reshape(arr.shape[0], -1)  # flatten C into features
