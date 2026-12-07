@@ -19,22 +19,23 @@ BENCHMARK_DIR = Path(__file__).parents[2]
 
 
 def test_model_ids():
+    assert Solver.get_instance(version="2").model_id == "amazon/chronos-2"
     assert (
-        Solver.get_instance(model_size="small").model_id
-        == "autogluon/chronos-2-small"
+        Solver.get_instance(version="2-small").model_id == "autogluon/chronos-2-small"
     )
-    assert Solver.get_instance(model_size="base").model_id == "amazon/chronos-2"
+    assert Solver.get_instance(version="3-base").model_id == "amazon/chronos-3-base"
 
 
 def test_quantile_levels():
-    assert Solver.get_instance(
-        model_size="small"
-    ).quantile_levels == CANONICAL_QUANTILE_LEVELS
+    assert (
+        Solver.get_instance(version="2-small").quantile_levels
+        == CANONICAL_QUANTILE_LEVELS
+    )
 
 
 @pytest.mark.parametrize("cross_learning", [False, True])
 def test_cross_learning_batches_one_window_per_series(cross_learning):
-    solver = Solver.get_instance(model_size="small", cross_learning=cross_learning)
+    solver = Solver.get_instance(version="2-small", cross_learning=cross_learning)
     batches = []
 
     def forecast_batch(inputs, covariates, prediction_length):
@@ -57,7 +58,7 @@ def test_cross_learning_batches_one_window_per_series(cross_learning):
 
 
 def test_covariates_follow_fev_bench():
-    solver = Solver.get_instance(model_size="small")
+    solver = Solver.get_instance(version="2-small")
     calls = []
 
     class FakePipeline:
