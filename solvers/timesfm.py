@@ -2,7 +2,9 @@
 
 Weights are loaded in set_objective (untimed); no training is performed.
 ``version`` selects the model class and its Hugging Face checkpoint.
-Covariates are not used. Classification and detection tasks are unsupported.
+Covariates are not used. Both versions also classify: ``time_embed_batch``
+gives the transformer output over the context patches of each channel, which
+the base solver mean-pools into a linear probe. Detection is unsupported.
 Histories that are empty or contain infinite values are rejected.
 
 TimesFM 2.5 forecasts each channel independently with the GIFT-Eval
@@ -29,18 +31,21 @@ Python < 3.12 and cannot be installed next to this package: unsupported.
 Reference: https://github.com/google-research/timesfm
 """
 
+import math
+
 import numpy as np
 import torch
+from einops import rearrange
 from timesfm import ForecastConfig, TimesFM_2p5_200M_torch
 from timesfm3 import TimesFM3Evaluator
 
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
 from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
 class Solver(BaseTSFMSolver):
     name = "TimesFM"
-    requirements = ["pip::timesfm[torch]>=3"]
+    requirements = ["pip::timesfm[torch]>=3", "pip::einops"]
 
     parameters = {
         "version": ["2.5", "3.0"],
@@ -55,7 +60,7 @@ class Solver(BaseTSFMSolver):
 
     @property
     def supported_tasks(self):
-        return {"forecasting"}
+        return {"forecasting", "classification"}
 
     @property
     def model_id(self):
@@ -88,6 +93,43 @@ class Solver(BaseTSFMSolver):
                 )
             case _:
                 raise ValueError(f"Unsupported TimesFM version {self.version!r}")
+
+    def time_embed_batch(self, inputs):
+        """One (patches, C * D) array per (T, C) input."""
+        # The transformer output is caught during a one-patch decode, whose
+        # first forward pass covers the context patches.
+        model = self.model.model
+        device = next(model.parameters()).device
+        v3 = self.version == "3.0"
+        layer = model.transformer_stack if v3 else model.stacked_xf[-1]
+        captured = {}
+        # Keeps the first call; returns None so the layer output is unchanged.
+        handle = layer.register_forward_hook(
+            lambda _, __, out: None if "h" in captured else captured.update(h=out[0])
+        )
+
+        def embed(x):  # (B, T, C) -> B windows of (patches, C * D)
+            target = rearrange(x[:, -self.context_length :], "b t c -> (b c) t")
+            target = target.float()
+            captured.clear()
+            with torch.inference_mode():
+                if v3:  # h: (b, v, patches, D)
+                    model.decode(target[:, None].to(device), model.output_patch_len)
+                    n_context = math.ceil(target.shape[-1] / model.input_patch_len)
+                    h = captured["h"][:, 0, :n_context]
+                else:  # left-padded and masked to whole 32-step patches
+                    pad = -target.shape[-1] % model.p
+                    masks = torch.arange(target.shape[-1] + pad) < pad
+                    target = torch.nn.functional.pad(target, (pad, 0))
+                    masks = masks.expand_as(target)
+                    model.decode(model.o, target.to(device), masks.to(device))
+                    h = captured["h"]
+            return rearrange(h.float().cpu(), "(b c) t d -> b t (c d)", b=len(x))
+
+        try:
+            return embed_in_batches(inputs, embed, self.batch_size)
+        finally:
+            handle.remove()
 
     def forecast_batch(self, inputs, covariates, prediction_length):
         """Return one (horizon, channels, 9 quantiles) tensor per input history."""

@@ -7,10 +7,12 @@ via the ``tfc-t0`` package.
 Directly supports:
   - forecasting : zero-shot via ``T0Forecaster.predict``
 
+  - classification : ``time_embed_batch`` gives the transformer output over
+    the context of each channel, which the base solver mean-pools into a
+    linear probe
+
 Additionally provides, through the default adaptation strategies:
   - anomaly_detection : forecast-residual scores.
-
-The package exposes no embedding API, so classification is skipped.
 
 Each ``forecast_batch`` call is a single ``T0Forecaster.predict``:
 ``batch_series`` right-aligns the variable-length (series, cutoff)
@@ -26,7 +28,7 @@ import torch
 from einops import rearrange
 from t0 import T0Forecaster, batch_series
 
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
 from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
@@ -68,7 +70,7 @@ class Solver(BaseTSFMSolver):
 
     @property
     def supported_tasks(self):
-        return {"forecasting", "anomaly_detection"}
+        return {"forecasting", "anomaly_detection", "classification"}
 
     @property
     def model_id(self):
@@ -82,6 +84,30 @@ class Solver(BaseTSFMSolver):
     def quantile_levels(self):
         # Within the trained range [0.1, 0.9]: interpolated, no tails.
         return CANONICAL_QUANTILE_LEVELS
+
+    def time_embed_batch(self, inputs):
+        """One (patches, C * D) array per (T, C) input."""
+        # The transformer output is caught during a one-patch forecast; its last
+        # patch is the forecast one, the others encode the context.
+        captured = {}
+        handle = self.model.transformer.register_forward_hook(
+            lambda _, __, out: captured.update(h=out)
+        )
+        device = next(self.model.parameters()).device
+
+        def embed(x):  # (B, T, C) -> B windows of (patches, C * D)
+            if self.context_length is not None:
+                x = x[:, -self.context_length :]
+            rows = rearrange(x, "b t c -> (b c) t")
+            with torch.inference_mode():
+                self.model.predict(rows.to(device), horizon=self.model.patch_size)
+            h = captured["h"][:, :-1].float().cpu()
+            return rearrange(h, "(b c) t d -> b t (c d)", b=len(x))
+
+        try:
+            return embed_in_batches(inputs, embed, self.inference_batch_size)
+        finally:
+            handle.remove()
 
     def forecast_batch(self, inputs, covariates, prediction_length):
         # inputs: list of (T, C) tensors; batch_series expects (C, T)
