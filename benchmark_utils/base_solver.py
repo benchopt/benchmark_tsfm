@@ -4,6 +4,7 @@ from abc import abstractmethod
 from typing import Any, Literal, Sequence
 
 import numpy as np
+import scipy.signal
 import torch
 from benchopt import BaseSolver
 from sklearn.linear_model import LogisticRegression, Ridge
@@ -24,6 +25,17 @@ TaskType = Literal[
 # ---------------------------------------------------------------------------
 # Private adapter / encoder helpers used by build_adapter defaults
 # ---------------------------------------------------------------------------
+
+
+def to_length(series, length):
+    """A ``(T, C)`` series resampled to ``length`` steps, band-limited (FFT).
+
+    For the models that need one input length per dataset.
+    """
+    x = np.asarray(series, dtype=np.float32)
+    if len(x) == length:
+        return x
+    return scipy.signal.resample(x, length, axis=0).astype(np.float32)
 
 
 def embed_in_batches(inputs, embed, batch_size):
@@ -86,6 +98,8 @@ class _SolverEmbedEncoder:
 class _SolverTimeEmbedPooledEncoder:
     """Wraps BaseTSFMSolver.time_embed() with mean pooling for LinearProbeAdapter."""
 
+    CHUNK = 512  # series per time_embed call
+
     def __init__(self, solver: "BaseTSFMSolver") -> None:
         self.solver = solver
 
@@ -96,8 +110,13 @@ class _SolverTimeEmbedPooledEncoder:
         else:
             X = np.asarray(X, dtype=np.float32)
             series_list = [X] if X.ndim <= 2 else list(X)
-        time_embs = self.solver.time_embed(series_list)  # list of (T'_i, D)
-        return np.stack([emb.mean(axis=0) for emb in time_embs], axis=0)  # (B, D)
+        # Pooled chunk by chunk: the per-patch embeddings of a whole dataset of
+        # long windows do not fit in memory.
+        pooled = []
+        for start in range(0, len(series_list), self.CHUNK):
+            time_embs = self.solver.time_embed(series_list[start : start + self.CHUNK])
+            pooled.extend(emb.mean(axis=0) for emb in time_embs)  # (D,) each
+        return np.stack(pooled, axis=0)  # (B, D)
 
 
 class _WindowedForecastAdapter(BaseTSFMAdapter):

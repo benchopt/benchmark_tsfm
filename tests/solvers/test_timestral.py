@@ -43,8 +43,12 @@ class _StubConfig:
 class _StubForecaster:
     """Capture the packed context and emit a native fan of 21 quantiles."""
 
-    def __init__(self, batch, variates, horizon, num_heads=1, known=True):
+    def __init__(
+        self, batch, variates, horizon, num_heads=1, known=True, max_context=32768
+    ):
         self.batch, self.variates, self.horizon = batch, variates, horizon
+        self.max_context = max_context
+        self.lengths = []
         self.config = _StubConfig(num_heads)
         self.quantile_levels = NATIVE_FAN
         self.supports_known_covariates = known
@@ -59,6 +63,7 @@ class _StubForecaster:
             length = t + prediction_length if "known" in name else t
             assert cov.shape[0] == b and cov.shape[2] == length, name
         self.calls.append(b)
+        self.lengths.append(t)
         self.covariates.append(covariates)
         q = torch.arange(b * v * self.horizon * 21, dtype=torch.float32)
         q = q.reshape(b, v, self.horizon, 21)
@@ -154,3 +159,17 @@ def test_forecast_batch_skips_known_covariates_if_unsupported():
     )
     solver.forecast_batch([torch.rand(5, 3)], [cov], prediction_length=4)
     assert solver.model.covariates == [{}]
+
+
+def test_forecast_batch_keeps_the_last_max_context_steps():
+    solver = _stub_solver()
+    solver.model.max_context = 8
+    cov = Covariates(
+        hist_covars=[np.arange(40.0).reshape(20, 2)],
+        future_covars=[np.arange(48.0).reshape(24, 2)],
+    )
+    solver.forecast_batch([torch.rand(20, 3)], [cov], prediction_length=4)
+    assert solver.model.lengths == [8]
+    (kw,) = solver.model.covariates
+    assert kw["past_covariates"][0, 0].tolist() == list(range(24, 40, 2))
+    assert kw["known_covariates"][0, 0].tolist() == list(range(24, 48, 2))

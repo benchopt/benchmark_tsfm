@@ -108,6 +108,10 @@ class Solver(BaseTSFMSolver):
         covariates: Sequence[Covariates],
         prediction_length: int,
     ) -> list[torch.Tensor]:
+        # The forecaster keeps only its last max_context steps: cut them here, so
+        # the batches are sized on what the model reads.
+        cap = self.model.max_context
+        inputs = [inp[-cap:] for inp in inputs]
         # Per window, the (rows, time) covariates of each ``forecast`` keyword.
         # Category codes go apart, as the model target-encodes them.
         # Checkpoints that cannot route known covariates skip them.
@@ -125,6 +129,7 @@ class Solver(BaseTSFMSolver):
                     if arrays is None
                     else np.asarray(arrays[0], dtype=np.float32).T
                 )
+                rows = rows[:, -(cap + (prediction_length if name == "known" else 0)) :]
                 cat = np.zeros(len(rows), bool) if categorical is None else categorical
                 kinds[f"{name}_covariates"] = rows[~cat]
                 kinds[f"categorical_{name}_covariates"] = rows[cat]
