@@ -140,10 +140,9 @@ class TabularFMSolver(BaseTSFMSolver):
 
     A subclass, in its own ``solvers/`` file, sets:
 
-    - ``name``, ``requirements`` and ``parameters`` as literals: benchopt reads
-      them statically before the dependencies are installed, so they are not
-      inherited. ``requirements`` must include ``pip::tabicl[forecast]`` and
-      ``parameters`` must define ``max_context_length``.
+    - ``name``, and the ``requirements`` and ``parameters`` of its model:
+      benchopt adds them to the ones below, which provide the forecasting
+      pipeline and the table size.
     - ``make_classifier(device)``: an unfitted scikit-learn classifier.
     - ``make_regressor()``: an unfitted scikit-learn regressor.
     - ``predict_quantiles(model, X, levels)``: a staticmethod returning the
@@ -152,6 +151,19 @@ class TabularFMSolver(BaseTSFMSolver):
     A model without native quantiles sets ``supported_tasks`` to
     classification only.
     """
+
+    # tabicl provides the forecasting pipeline, for all tabular models.
+    requirements = ["pip::tabicl[forecast]"]
+
+    parameters = {
+        "n_estimators": [8],
+        # A short context keeps per-series fitting tractable; the temporal
+        # features already encode seasonality.
+        "max_context_length": [512],
+        # One regressor is fitted per series: large batches let tabicl's
+        # worker pool start once per dataset rather than per 128 windows.
+        "inference_batch_size": [4096],
+    }
 
     supported_tasks = {"classification", "forecasting"}
     quantile_levels = CANONICAL_QUANTILE_LEVELS
