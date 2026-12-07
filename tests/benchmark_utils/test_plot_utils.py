@@ -1,11 +1,15 @@
-"""Check the leaderboards and leaderboard page data on a small synthetic table."""
-
-import json
+"""Check the leaderboard tables on a small synthetic table."""
 
 import numpy as np
 import pandas as pd
 
-from benchmark_utils.plot_utils import build_leaderboard, leaderboard_rows
+from benchmark_utils.plot_utils import (
+    board_keys,
+    board_scores,
+    leaderboard_columns,
+    leaderboard_rows,
+    win_rates,
+)
 
 
 def _results():
@@ -35,61 +39,37 @@ def _results():
     return pd.DataFrame(rows)
 
 
-def test_build_leaderboard():
-    leaderboard = build_leaderboard(_results())
-    json.dumps(leaderboard, allow_nan=False)  # embedded as JSON in the page
-
-    boards = {b["key"]: b for b in leaderboard["boards"]}
-    assert list(boards) == ["overall", "forecasting", "classification"]
-    assert len(boards["overall"]["datasets"]) == 6
+def test_leaderboards():
+    df = _results()
+    assert board_keys(df) == ["overall", "forecasting", "classification"]
+    assert leaderboard_rows(df, "anomaly_detection") == []
     # ClfOnly did not run every task: it is only ranked on its own.
-    assert "ClfOnly" not in [m["name"] for m in boards["overall"]["models"]]
-    assert (leaderboard["n_models"], leaderboard["n_datasets"]) == (4, 6)
+    assert len(board_scores(df, "overall")[0].columns) == 6
+    overall = leaderboard_rows(df, "overall")
+    assert "ClfOnly" not in [r[1] for r in overall]
 
-    for board in boards.values():
-        names = [m["name"] for m in board["models"]]
+    for key in board_keys(df):
+        rows = leaderboard_rows(df, key)
+        assert len(rows[0]) == len(leaderboard_columns(df, key))
+        names = [r[1] for r in rows]
         assert names[0] == "Best" and names[-1] == "Worst"
-        assert board["anchor"] == "SeasonalNaive"
-        anchor = board["models"][names.index("SeasonalNaive")]
-        assert anchor["elo"] == 1000
+        # The baseline is in italics, at Elo 1000.
+        assert rows[names.index("*SeasonalNaive*")][2] == 1000
         # Row i, column j: share of datasets where i beats j.
-        wins = np.array([m["wins"] for m in board["models"]])
+        wins = win_rates(*board_scores(df, key)[:2]).to_numpy()
         off_diagonal = ~np.eye(len(names), dtype=bool)
         assert np.allclose((wins + wins.T)[off_diagonal], 1)
 
     # Forecasting metrics are relative to the baseline, lower is better.
-    forecasting = boards["forecasting"]
-    assert forecasting["columns"][0] == {
-        "label": "rWQL",
-        "col": "objective_wql",
-        "higher": False,
-    }
-    rwql = {m["name"]: m["metrics"][0] for m in forecasting["models"]}
-    assert rwql["SeasonalNaive"] == 1 and rwql["Best"] < 1 < rwql["Worst"]
-
-
-def test_leaderboard_rows():
-    rows = leaderboard_rows(_results(), "classification")
-    assert [r[:2] for r in rows] == [
-        ["1", "Best"],
-        ["2", "ClfOnly"],
-        ["3", "SeasonalNaive"],
-        ["4", "Worst"],
-    ]
-    assert rows[2][2].startswith("**1000**")
-    # Classification metrics are plain means; missing metrics are "—".
-    assert 0 < rows[0][3] <= 1 and rows[0][4:] == ["—", "—"]
-    assert leaderboard_rows(_results(), "anomaly_detection")[0][0] == (
-        "(no anomaly detection data)"
-    )
+    assert leaderboard_columns(df, "forecasting")[7] == "rWQL ↓"
+    rwql = {r[1]: r[7] for r in leaderboard_rows(df, "forecasting")}
+    assert rwql["*SeasonalNaive*"] == 1 and rwql["Best"] < 1 < rwql["Worst"]
 
 
 def test_failed_run_scores_worst():
     df = _results()
     failed = (df["solver_name"] == "Best") & (df["dataset_name"] == "C1")
-    board = {b["key"]: b for b in build_leaderboard(df[~failed])["boards"]}
-    clf = board["classification"]
+    scores = board_scores(df[~failed], "classification")[0]
     # The failed dataset is kept, with the worst score for Best.
-    assert len(clf["datasets"]) == 3
-    best = next(m for m in clf["models"] if m["name"] == "Best")
-    assert best["scores"][[d["name"] for d in clf["datasets"]].index("C1")] is None  # shown as "failed"
+    assert scores.shape[1] == 3
+    assert scores.loc["Best", "C1"] == -np.inf  # shown as "failed"

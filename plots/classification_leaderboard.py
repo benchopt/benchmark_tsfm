@@ -1,23 +1,16 @@
-"""Classification leaderboard — one row per solver, one column per metric.
+"""Classification leaderboard: the models ranked by Elo, see ``leaderboard_rows``.
 
-Columns: Rank | Solver | Elo ↑ | Bal. Acc ↑ | Accuracy ↑ | F1 weighted ↑
-
-Elo is computed via Bradley-Terry MLE on Balanced Accuracy (negated internally
-since higher-is-better), mean-anchored at 1000. All metric columns are mean
-across datasets. Sorted by Elo descending.
+Elo on balanced accuracy. The metrics are the mean across the datasets.
 """
 
 from benchopt import BasePlot
 
-from benchmark_utils.plot_utils import TASKS, leaderboard_rows, table_columns
-
-# (column, display label), the first one ranks by Elo. Direction comes from
-# is_higher_better — never hardcoded here.
-_METRICS = TASKS["classification"][1]
+from benchmark_utils.elo import ELO_ANCHOR, N_BOOTSTRAP
+from benchmark_utils.plot_utils import leaderboard_columns, leaderboard_rows
 
 
 class Plot(BasePlot):
-    """Classification leaderboard: Elo + all metrics, sorted by Elo."""
+    """Classification leaderboard: Elo, win rate, average rank and metrics."""
 
     name = "Classification leaderboard"
     type = "table"
@@ -27,9 +20,11 @@ class Plot(BasePlot):
         return leaderboard_rows(df, "classification")
 
     def get_metadata(self, df):
-        columns = table_columns("Elo ↑", _METRICS)
         return {
-            "title": "Classification leaderboard — Elo (BT-MLE on Bal. Acc) + mean "
-            "metrics across datasets",
-            "columns": columns,
+            "title": (
+                f"Classification leaderboard — Elo (BT-MLE, bootstrap N={N_BOOTSTRAP}, "
+                f"baseline in italics = {ELO_ANCHOR:.0f})"
+                " + mean metrics across datasets"
+            ),
+            "columns": leaderboard_columns(df, "classification"),
         }
