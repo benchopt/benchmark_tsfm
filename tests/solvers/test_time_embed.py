@@ -7,23 +7,21 @@ import pytest
 
 from benchopt.benchmark import Benchmark
 
-BENCHMARK = Benchmark(Path(__file__).parents[2])
-SOLVER_FILES = sorted(
-    p
-    for p in (BENCHMARK.benchmark_dir / "solvers").glob("*.py")
-    if "def time_embed_batch" in p.read_text()
-)
+from benchmark_utils.base_solver import BaseTSFMSolver
+
+BASE = BaseTSFMSolver.time_embed_batch
+# Solvers whose dependencies are missing load without the method: not listed.
+SOLVERS = [
+    S
+    for S in Benchmark(Path(__file__).parents[2]).get_solvers()
+    if getattr(S, "time_embed_batch", BASE) is not BASE
+]
 LENGTHS = [150, 37, 1030, 513]  # not multiples of any patch length, nor sorted
 
 
-@pytest.fixture(scope="module", params=SOLVER_FILES, ids=lambda p: p.stem)
+@pytest.fixture(scope="module", params=SOLVERS, ids=lambda S: S.name)
 def solver(request):
-    (Solver,) = [
-        S for S in BENCHMARK.get_solvers() if Path(S._module_filename) == request.param
-    ]
-    if not Solver.is_installed():
-        pytest.skip(f"{Solver.name} is not installed")
-    solver = Solver.get_instance(**getattr(Solver, "test_config", {}))
+    solver = request.param.get_instance(**getattr(request.param, "test_config", {}))
     rng = np.random.default_rng(0)
     X = [rng.standard_normal((64, 2)).astype(np.float32) for _ in range(4)]
     solver.set_objective(X, np.arange(4) % 2, "classification", n_classes=2)
