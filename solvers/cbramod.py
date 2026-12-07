@@ -2,7 +2,9 @@
 
 CBraMod (Wang et al., ICLR 2025) is pretrained on TUEG with 1 s patches at
 200 Hz, and its positional encoding takes any montage. Windows are resampled
-to 200 Hz and scaled to units of 100 µV, as in its pretraining. The embedding
+to 200 Hz and scaled to units of 100 µV, as in its pretraining. Other series
+run on stand-in electrodes (see :mod:`benchmark_utils.eeg`), z-scored per
+channel. The embedding
 of a window is the mean of its tokens over time, one per channel, and a
 linear probe classifies it.
 

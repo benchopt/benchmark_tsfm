@@ -6,8 +6,10 @@ datasets' ``ch_names``. Bipolar derivations have no single position, so
 those datasets are skipped. Windows are resampled to 200 Hz, the rate of its
 pretraining, and divided by 100, the default scaling of REVE's downstream
 evaluation (its pretraining z-scores whole recordings, so there is no unit to
-match). Their tokens are pooled into one embedding as set by ``pooler``, and
-a linear probe classifies it.
+match). Other series run on stand-in electrodes (see
+:mod:`benchmark_utils.eeg`), z-scored and clipped at 15 as in its pretraining.
+Their tokens are pooled into one embedding as set by ``pooler``, and a linear
+probe classifies it.
 
 References:
     https://huggingface.co/brain-bzh/reve-base

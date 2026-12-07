@@ -1,7 +1,8 @@
 """EEGNet, a compact EEG network trained from scratch for classification.
 
 The baseline for the EEG foundation models: braindecode's EEGNet, trained
-with Adam on the training windows, each standardized per channel.
+with Adam on the training windows, each standardized per channel. Other
+series run on stand-in electrodes (see :mod:`benchmark_utils.eeg`).
 
 References:
     https://arxiv.org/abs/1611.08024
