@@ -1,5 +1,24 @@
+# Package dependencies have a single source of truth: the ``requirements``
+# attribute of ``objective.py``, ``datasets/*.py``, ``solvers/*.py`` and
+# ``plots/*.py``, installed with ``benchopt install``. Do not repeat them here.
+[dependency-groups]
+dev = [
+    # TODO: switch to "benchopt>=1.10.1" once released on PyPI; objective.py
+    # requires min_benchopt_version = "1.10.1".
+    "benchopt @ git+https://github.com/benchopt/benchopt.git",
+    "pytest",
+]
+
 [tool.ruff]
 line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "F"]
+
+[tool.pyright]
+include = ["benchmark_utils", "datasets", "solvers", "objective.py"]
+typeCheckingMode = "basic"
+# benchopt sets `parameters` as instance attributes and lets subclasses
+# override the `name` property, neither of which pyright can follow.
+reportAssignmentType = false
+reportAttributeAccessIssue = false

@@ -49,6 +49,7 @@ See that module for per-task predict signatures.
 """
 
 import time
+from typing import Any
 
 import numpy as np
 from benchopt import BaseObjective
@@ -68,7 +69,7 @@ class Objective(BaseObjective):
 
     # Shared requirements across ALL solvers — solvers declare model-specific
     # extras in their own ``requirements`` list.
-    requirements = ["scikit-learn", "aeon", "pip::bencheval==0.1.0"]
+    requirements = ["pip::scikit-learn>=1.8", "pip::bencheval==0.1.0"]
 
     sampling_strategy = "run_once"
 
@@ -81,6 +82,7 @@ class Objective(BaseObjective):
                 "yahoo",
                 "mitdb",
                 "dummy-classification",
+                "dummy-eeg",
             ],
             "debug": True,
         }
@@ -154,6 +156,9 @@ class Objective(BaseObjective):
         from benchmark_utils.inputs import ForecastInput
         from benchmark_utils.leakage import detect_forecast_leakage
 
+        # cutoff_indexes is Optional on the objective but always set for
+        # forecasting datasets.
+        assert self.cutoff_indexes is not None
         forecast_input = ForecastInput(
             x=self.X_test,
             cutoff_indexes=self.cutoff_indexes,
@@ -195,7 +200,7 @@ class Objective(BaseObjective):
             y_train=self.X_train,
             seasonality=self.meta.get("seasonality", 1),
             alpha=self.meta.get("mcis_alpha", 0.05),
-            histories=self.X_test,
+            series_list=self.X_test,
             cutoff_indexes=self.cutoff_indexes,
             nan_masks=nan_masks,
             valid_mask=valid_mask,
@@ -258,7 +263,7 @@ class Objective(BaseObjective):
                 self._task = task
                 self._meta = meta
 
-            def predict(self, x):
+            def predict(self, x: Any):  # union not narrowable by self._task
                 if self._task == "forecasting":
                     H = self._meta.get("prediction_length", 1)
                     qs = []
