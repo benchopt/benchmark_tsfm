@@ -14,6 +14,7 @@ from benchmark_utils.adapters.linear_probe import LinearProbeAdapter
 from benchmark_utils.covariates import Covariates
 from benchmark_utils.inputs import ForecastInput
 from benchmark_utils.outputs import ForecastOutput
+from benchmark_utils.windowing import windows_by_distance_to_end
 
 TaskType = Literal[
     "forecasting", "classification", "anomaly_detection", "event_detection"
@@ -23,6 +24,34 @@ TaskType = Literal[
 # ---------------------------------------------------------------------------
 # Private adapter / encoder helpers used by build_adapter defaults
 # ---------------------------------------------------------------------------
+
+
+def embed_in_batches(inputs, embed, batch_size):
+    """Run ``embed`` on stacks of equal-shape inputs, in the order of ``inputs``.
+
+    ``embed`` maps a ``(B, T, C)`` tensor to ``B`` outputs. When a stack runs
+    out of GPU memory, the batch size of its shape is halved for the rest.
+    """
+    groups = {}
+    for i, x in enumerate(inputs):
+        groups.setdefault(tuple(x.shape), []).append(i)
+    results = [None] * len(inputs)
+    for idxs in groups.values():
+        size = batch_size
+        while idxs:
+            chunk = idxs[:size]
+            try:
+                outputs = embed(torch.stack([inputs[i] for i in chunk]))
+            except torch.OutOfMemoryError:
+                if len(chunk) == 1:
+                    raise
+                torch.cuda.empty_cache()
+                size = len(chunk) // 2
+                continue
+            for i, out in zip(chunk, outputs):
+                results[i] = out
+            idxs = idxs[len(chunk) :]
+    return results
 
 
 class _SolverForecastAdapter(BaseTSFMAdapter):
@@ -57,6 +86,8 @@ class _SolverEmbedEncoder:
 class _SolverTimeEmbedPooledEncoder:
     """Wraps BaseTSFMSolver.time_embed() with mean pooling for LinearProbeAdapter."""
 
+    CHUNK = 512  # series per time_embed call
+
     def __init__(self, solver: "BaseTSFMSolver") -> None:
         self.solver = solver
 
@@ -67,8 +98,13 @@ class _SolverTimeEmbedPooledEncoder:
         else:
             X = np.asarray(X, dtype=np.float32)
             series_list = [X] if X.ndim <= 2 else list(X)
-        time_embs = self.solver.time_embed(series_list)  # list of (T'_i, D)
-        return np.stack([emb.mean(axis=0) for emb in time_embs], axis=0)  # (B, D)
+        # Pooled chunk by chunk: the per-patch embeddings of a whole dataset of
+        # long windows do not fit in memory.
+        pooled = []
+        for start in range(0, len(series_list), self.CHUNK):
+            time_embs = self.solver.time_embed(series_list[start : start + self.CHUNK])
+            pooled.extend(emb.mean(axis=0) for emb in time_embs)  # (D,) each
+        return np.stack(pooled, axis=0)  # (B, D)
 
 
 class _WindowedForecastAdapter(BaseTSFMAdapter):
@@ -235,6 +271,22 @@ class _WindowedEventAdapter(BaseTSFMAdapter):
         return self._head.predict_proba(embs)[:, 1]  # (T,)
 
 
+class LinearProbeHead:
+    """Parameters of the classification head fitted on the embeddings.
+
+    A solver inherits them with ``class Solver(LinearProbeHead,
+    BaseTSFMSolver)``, and overrides the ones it changes.
+    """
+
+    parameters = {
+        "classifier": ["log_reg"],
+        "penalty": ["l2"],
+        "C": [1.0],
+        "alpha": [1.0],
+        "n_estimators": [100],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Base solver
 # ---------------------------------------------------------------------------
@@ -271,7 +323,8 @@ class BaseTSFMSolver(BaseSolver):
         Task metadata like prediction_length, n_classes, etc.
 
     model
-        The loaded TSFM model (cached by model_id across set_objective calls).
+        The loaded TSFM model, cached by model_id across set_objective calls
+        and kept when the same solver runs on another dataset.
 
     device
         "cuda" or "cpu", automatically selected in set_objective.
@@ -285,14 +338,14 @@ class BaseTSFMSolver(BaseSolver):
         forward call, 128 unless the subclass declares it as a parameter.
     """
 
-    supported_tasks: set[TaskType]
     task: TaskType
 
     X_train: Sequence[np.ndarray]
-    y_train: Sequence[np.ndarray]
+    y_train: Sequence[np.ndarray] | None
     meta: dict[str, Any]
 
-    model: Any
+    model: Any = None
+    _loaded_model_id: str | None = None
     device: str | torch.device
     dtype: str | torch.dtype
 
@@ -300,11 +353,13 @@ class BaseTSFMSolver(BaseSolver):
     # Objective's lazily inherited value.
     sampling_strategy = "run_once"
 
+    # The weights do not depend on the data: benchopt keeps them when the same
+    # solver runs on another dataset, and frees them with the solver.
+    keep_state = ("model", "_loaded_model_id")
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__()
-        self._loaded_model_id: str | None = None
-        self.model: Any = None
-
+        # model/_loaded_model_id are deliberately not reset here: they are kept.
         for key, value in kwargs.items():
             setattr(self, key, value)
 
@@ -350,8 +405,8 @@ class BaseTSFMSolver(BaseSolver):
             1. embed_batch     (flat embedding + LinearProbeAdapter)
             2. time_embed_batch (mean-pooled temporal embedding + LinearProbeAdapter)
         anomaly_detection
-            1. embed_batch     (distance-from-mean score, via LinearProbeAdapter)
-            2. forecast_batch  (forecast-error score, via ForecastResidualAdapter)
+            1. forecast_batch  (forecast-error score, via ForecastResidualAdapter)
+            2. embed_batch     (distance-from-mean score, via LinearProbeAdapter)
         event_detection
             1. time_embed_batch (per-position LogReg, via _TimeEmbedEventAdapter)
             2. embed_batch      (causal-windowed LogReg, via _WindowedEventAdapter)
@@ -413,19 +468,23 @@ class BaseTSFMSolver(BaseSolver):
                 return adapter
 
             case "anomaly_detection":
+                # Datasets carry point-level labels, so scores must be
+                # point-level: the embed fallback broadcasts one score per
+                # series, not per timestep.
+                if self.can_forecast:
+                    return ForecastResidualAdapter(_SolverForecastAdapter(self))
                 if self.can_embed:
                     encoder = _SolverEmbedEncoder(self)
                     adapter = LinearProbeAdapter(encoder, task="anomaly_detection")
                     adapter.fit(self.X_train, self.y_train)
                     return adapter
-                if self.can_forecast:
-                    return ForecastResidualAdapter(_SolverForecastAdapter(self))
                 raise NotImplementedError(
-                    f"{self.name} must implement embed_batch or forecast_batch "
+                    f"{self.name} must implement forecast_batch or embed_batch "
                     "for task='anomaly_detection'"
                 )
 
             case "event_detection":
+                assert self.y_train is not None, "event_detection needs y_train"
                 if self.can_time_embed:
                     adapter = _TimeEmbedEventAdapter(self)
                     adapter.fit(self.X_train, self.y_train)
@@ -593,22 +652,28 @@ class BaseTSFMSolver(BaseSolver):
             return ForecastOutput(quantiles=[], quantile_levels=quantile_levels)
 
         # Run in batches so very large datasets do not go through the model
-        # as a single oversized batch. Maintains ordering.
-        # Not a default attribute: benchopt rejects one that differs from a
-        # declared parameter value.
+        # as a single oversized batch.
         batch_size = getattr(self, "inference_batch_size", 128)
-        raw: list[torch.Tensor] = []
-        for start in range(0, len(inputs), batch_size):
-            end = start + batch_size
-            raw.extend(
-                self.forecast_batch(
-                    inputs[start:end], covariates[start:end], prediction_length
+        if getattr(self, "cross_learning", False):
+            # One window per series per batch: a later window's history
+            # holds an earlier one's target.
+            groups = windows_by_distance_to_end(x.x, x.cutoff_indexes)
+        else:
+            groups = [np.arange(len(inputs))]
+        raw = {}
+        for group in groups:
+            for start in range(0, len(group), batch_size):
+                idx = group[start : start + batch_size]
+                preds = self.forecast_batch(
+                    [inputs[i] for i in idx],
+                    [covariates[i] for i in idx],
+                    prediction_length,
                 )
-            )
+                raw.update(zip(idx, preds))
 
         per_series_preds = [[None] * n_cutoffs for _, n_cutoffs in per_series_shape]
-        for (series_idx, cutoff_idx), pred in zip(layout, raw):
-            per_series_preds[series_idx][cutoff_idx] = pred.float().cpu().numpy()
+        for i, (series_idx, cutoff_idx) in enumerate(layout):
+            per_series_preds[series_idx][cutoff_idx] = raw[i].float().cpu().numpy()
 
         per_series = [np.stack(preds) for preds in per_series_preds]
 

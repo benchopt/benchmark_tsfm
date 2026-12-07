@@ -21,10 +21,10 @@ import torch
 from chronos import ChronosPipeline
 
 from benchmark_utils.adapters import POOLERS
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, LinearProbeHead
 
 
-class Solver(BaseTSFMSolver):
+class Solver(LinearProbeHead, BaseTSFMSolver):
     """Chronos v1 zero-shot solver.
 
     Parameters
@@ -48,11 +48,6 @@ class Solver(BaseTSFMSolver):
     parameters = {
         "model_size": ["small"],
         "pooler": ["mean"],
-        "classifier": ["log_reg"],
-        "penalty": ["l2"],
-        "C": [1.0],
-        "alpha": [1.0],
-        "n_estimators": [100],
     }
 
     @property

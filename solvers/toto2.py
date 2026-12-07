@@ -4,8 +4,8 @@ Directly supports:
   - forecasting : zero-shot via ``Toto2Model.forecast``
 
 Additionally provides:
-  - ``embed_batch``: pooled transformer patch embeddings for classification
-    and anomaly detection via the default adaptation strategies.
+  - ``time_embed_batch``: transformer patch embeddings, which the base solver
+    mean-pools for classification.
 
 References:
     https://github.com/datadog/toto
@@ -13,19 +13,24 @@ References:
 
 import numpy as np
 import torch
+from einops import rearrange
 from toto2 import Toto2Model
 
-from benchmark_utils.adapters import POOLERS
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import (
+    BaseTSFMSolver,
+    LinearProbeHead,
+    embed_in_batches,
+)
 
 
-class Solver(BaseTSFMSolver):
+class Solver(LinearProbeHead, BaseTSFMSolver):
     """Datadog Toto-2.0 zero-shot solver."""
 
     name = "Toto-2.0"
 
     requirements = [
         "pip::torch>=2.5",
+        "pip::einops",
         "pip::toto-2 @ git+https://github.com/DataDog/toto.git#subdirectory=toto2",
     ]
 
@@ -37,12 +42,6 @@ class Solver(BaseTSFMSolver):
         "decode_block_size": [None],
         "patch_size": [32],
         "layer": [None],
-        "pooler": ["mean"],
-        "classifier": ["log_reg"],
-        "penalty": ["l2"],
-        "C": [1.0],
-        "alpha": [1.0],
-        "n_estimators": [100],
     }
 
     test_config = {
@@ -110,60 +109,41 @@ class Solver(BaseTSFMSolver):
             results.append(quantiles[:, 0].float().cpu().permute(2, 1, 0))
         return results
 
-    def embed_batch(self, inputs):
-        pooler = POOLERS[self.pooler]()
+    def time_embed_batch(self, inputs):
+        """One (patches, C * D) array per (T, C) input."""
         device = next(self.model.parameters()).device
-        results = []
-        for inp in inputs:
-            x = inp.float().cpu().numpy()  # (T, C)
-            if self.context_length is not None:
-                x = x[-self.context_length :]
+        if self.layer is None:
+            hook_module = self.model.transformer
+        else:
+            n = len(self.model.transformer.layers)
+            hook_module = self.model.transformer.layers[self.layer % n]
+        captured = {}
+        handle = hook_module.register_forward_hook(
+            lambda _, __, out: captured.update(h=out.detach())
+        )
 
-            # Toto expects (B, C, T)
-            batch = x.T[None]  # (1, C, T)
+        def embed(x):  # (B, T, C) -> B windows of (patches, C * D)
+            batch = x.float().cpu().numpy().transpose(0, 2, 1)  # Toto takes (B, C, T)
+            if self.context_length is not None:
+                batch = batch[..., -self.context_length :]
             mask = np.isfinite(batch)
             batch = np.nan_to_num(batch, nan=0.0, posinf=0.0, neginf=0.0)
-
-            pad_len = (-batch.shape[-1]) % self.patch_size
-            if pad_len:
-                batch = np.pad(
-                    batch, ((0, 0), (0, 0), (pad_len, 0)), constant_values=0.0
-                )
-                mask = np.pad(
-                    mask, ((0, 0), (0, 0), (pad_len, 0)), constant_values=False
-                )
-
-            target = torch.from_numpy(batch).to(device)
+            pad = ((0, 0), (0, 0), ((-batch.shape[-1]) % self.patch_size, 0))
+            batch = np.pad(batch, pad, constant_values=0.0)
+            mask = np.pad(mask, pad, constant_values=False)
             target_mask = torch.from_numpy(mask).to(device, dtype=torch.bool)
-            cpm_mask = torch.ones_like(target_mask)
-            series_ids = torch.zeros(
-                1, target.shape[1], dtype=torch.long, device=device
-            )
-
-            captured = {}
-            if self.layer is None:
-                hook_module = self.model.transformer
-            else:
-                n = len(self.model.transformer.layers)
-                hook_module = self.model.transformer.layers[self.layer % n]
-
-            def _hook(_, __, out):
-                captured["h"] = out.detach()
-
-            handle = hook_module.register_forward_hook(_hook)
             with torch.inference_mode():
-                try:
-                    self.model(
-                        target=target,
-                        target_mask=target_mask,
-                        cpm_mask=cpm_mask,
-                        series_ids=series_ids,
-                    )
-                finally:
-                    handle.remove()
+                self.model(
+                    target=torch.from_numpy(batch).to(device),
+                    target_mask=target_mask,
+                    cpm_mask=torch.ones_like(target_mask),
+                    series_ids=torch.zeros(
+                        batch.shape[:2], dtype=torch.long, device=device
+                    ),
+                )
+            return rearrange(captured["h"].float().cpu(), "b c p d -> b p (c d)")
 
-            # (1, C, T_patch, D) → (1, T_patch, C, D) to match pooler convention
-            emb_np = captured["h"].transpose(1, 2).float().cpu().numpy()
-            pooled = pooler.pool(emb_np)  # (1, C, D)
-            results.append(torch.from_numpy(pooled[0].reshape(-1).astype(np.float32)))
-        return results
+        try:
+            return embed_in_batches(inputs, embed, 64)
+        finally:
+            handle.remove()

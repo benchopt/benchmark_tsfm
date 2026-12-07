@@ -9,16 +9,14 @@ benchmark results and producing statistical comparison figures.
 
 ## Prerequisites
 
-The scripts share the benchmark's `.venv`:
+The scripts share the benchmark's environment (see the Development section of
+the top-level `README.rst`). The FEV importer needs nothing beyond `numpy` /
+`pandas`, which come with benchopt. `plot_cd_grid.py` additionally needs the
+`requirements` of its plot class, which `benchopt install` does not cover:
 
 ```bash
-uv venv --python 3.11 .venv
-VIRTUAL_ENV=$PWD/.venv uv pip install -U benchopt scikit-learn aeon \
-    scikit-posthocs matplotlib
+pip install scikit-posthocs
 ```
-
-`scikit-posthocs` (and its `statsmodels` / `seaborn` deps) is only required by
-`plot_cd_grid.py`; the FEV importer needs nothing beyond `numpy` / `pandas`.
 
 ---
 

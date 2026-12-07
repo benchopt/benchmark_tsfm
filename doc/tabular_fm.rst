@@ -141,11 +141,7 @@ Write ``solvers/<model>.py`` as follows:
 
     class Solver(TabularFMSolver):
         name = "MyModel"
-        requirements = ["pip::my-model", "pip::tabicl[forecast]"]
-        parameters = {
-            "max_context_length": [512],
-            "inference_batch_size": [4096],
-        }
+        requirements = ["pip::my-model"]
         def make_classifier(self, device):
             return MyClassifier(device=device)
 
@@ -157,9 +153,11 @@ Write ``solvers/<model>.py`` as follows:
             return model.predict_quantiles(X, levels)
 
 ``name``, ``requirements`` and ``parameters`` must be literals in the solver
-file. benchopt reads them before the dependencies are installed, so they are
-not inherited from the base class. ``tabicl[forecast]`` is always required,
-since it provides the forecasting pipeline.
+file: benchopt reads them before the dependencies are installed. benchopt
+merges them with the ones of ``TabularFMSolver``, which requires
+``tabicl[forecast]`` for the forecasting pipeline and sets ``n_estimators``,
+``max_context_length`` and ``inference_batch_size``. A solver only lists its
+own, and sets a shared parameter again to change its value.
 
 A model with no quantile predictions sets
 ``supported_tasks = {"classification"}``. Its ``make_regressor`` and

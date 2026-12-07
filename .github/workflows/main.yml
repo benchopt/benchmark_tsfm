@@ -25,13 +25,24 @@ jobs:
       linter: ruff
   test_suite:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        # Login shell, so the conda env below is active (benchopt install
+        # needs one).
+        shell: bash -el {0}
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: conda-incubator/setup-miniconda@v4
         with:
+          miniforge-version: latest
           python-version: "3.13"
+          activate-environment: test
       - name: Install test dependencies
-        run: pip install numpy scikit-learn pytest benchopt bencheval==0.1.0 chronos-forecasting einops "timestral @ git+https://github.com/mistralai/timestral.git"
+        # benchopt installs the ``requirements`` of the objective and of the
+        # solvers and datasets exercised by tests/ (the single source of truth).
+        run: |
+          pip install --group dev
+          benchopt install . -s Chronos2 -s Timestral -s TabICL-v2 -d FEV -y
       - name: Run all pytest tests
         # ``python -m pytest`` (not the bare ``pytest`` script) puts the repo
         # root on sys.path, so ``import benchmark_utils`` resolves to the real

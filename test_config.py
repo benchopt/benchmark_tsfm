@@ -18,14 +18,21 @@ import pytest  # noqa: E402
 
 # These datasets load fine locally, but their download hosts block / rate-limit
 # CI runners (ucr: timeseriesclassification.com -> HTTP 401; mitdb: download
-# timeout). So we run them locally and skip them *only in CI*.
-_CI_FLAKY_DATASETS = {"ucr", "mitdb"}
+# timeout), or the download takes hours (the EEG datasets, several GB each).
+# So we run them locally and skip them *only in CI*.
+_CI_FLAKY_DATASETS = {
+    "ucr",
+    "mitdb",
+    "openeeg",
+    "hgd",
+    "sleepphysionet",
+}
 
 
 def _skip_flaky_in_ci(name):
     if name.lower() in _CI_FLAKY_DATASETS and os.environ.get("CI"):
         pytest.skip(
-            f"{name} download is blocked/rate-limited from CI runners (runs locally)."
+            f"{name} download is blocked or too long on CI runners (runs locally)."
         )
 
 
@@ -45,17 +52,3 @@ def check_test_solver_run(benchmark, solver_class, test_dataset_name):
         pytest.skip("No TFC_API_KEY set, so cannot use the tfc-api solver.")
 
     _skip_flaky_in_ci(test_dataset_name)
-
-    if name == "chronos2" and not _cuda_available():
-        # Chronos-2's encoder produces non-finite (NaN) embeddings on CPU, which
-        # the linear probe now rejects. It is a GPU model, so skip it when no
-        # CUDA device is available (e.g. CPU-only CI runners).
-        pytest.skip("Chronos2 requires CUDA (non-finite embeddings on CPU).")
-
-
-def _cuda_available():
-    try:
-        import torch
-    except ImportError:
-        return False
-    return torch.cuda.is_available()
