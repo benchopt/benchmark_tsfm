@@ -43,6 +43,7 @@ def _load_ucr(
     X_tr, y_tr, X_te, y_te = UCR_UEA_datasets().load_dataset(dataset_name)
     if X_tr is not None:
         return X_tr, y_tr, X_te, y_te
+
     from aeon.datasets import load_classification
 
     # Flags pinned: their defaults flip to False in aeon 1.5.
