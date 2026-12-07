@@ -15,12 +15,14 @@ from benchopt import BaseSolver
 from braindecode.models import EEGNet
 
 from benchmark_utils.adapters.base import BaseTSFMAdapter
+from benchmark_utils.base_solver import to_length
 from benchmark_utils.eeg import to_model_rate
 
 
-def _to_tensor(X, device, meta):
+def _to_tensor(X, device, meta, length):
     """(N, T, C) windows to an (N, C, T) tensor, standardized per channel."""
-    x = to_model_rate(np.stack(X).transpose(0, 2, 1), meta, meta.get("sfreq"))
+    x = np.stack([to_length(w, length) for w in X]).transpose(0, 2, 1)
+    x = to_model_rate(x, meta, meta.get("sfreq"))
     x = torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32))
     x = (x - x.mean(dim=2, keepdim=True)) / x.std(dim=2, keepdim=True).clamp_min(1e-6)
     return x.to(device)
@@ -29,14 +31,15 @@ def _to_tensor(X, device, meta):
 class _EEGNetClassifier(BaseTSFMAdapter):
     """Predict the class of each window with a trained EEGNet."""
 
-    def __init__(self, network, device, batch_size, meta):
+    def __init__(self, network, device, batch_size, meta, length):
         self.network = network
         self.device = device
         self.batch_size = batch_size
         self.meta = meta
+        self.length = length
 
     def predict(self, x):
-        X = _to_tensor(x, self.device, self.meta)
+        X = _to_tensor(x, self.device, self.meta, self.length)
         self.network.eval()
         with torch.no_grad():
             logits = [
@@ -72,13 +75,15 @@ class Solver(BaseSolver):
         self.y_train = y_train
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.meta = meta
-        n_chans, n_times = _to_tensor(X_train[:1], "cpu", meta).shape[1:]
+        # EEGNet takes one input length: the longest training series.
+        self.length = max(len(x) for x in X_train)
+        n_chans, n_times = _to_tensor(X_train[:1], "cpu", meta, self.length).shape[1:]
         self.network = EEGNet(
             n_chans=n_chans, n_outputs=meta["n_classes"], n_times=n_times
         ).to(self.device)
 
     def run(self, _):
-        X = _to_tensor(self.X_train, self.device, self.meta)
+        X = _to_tensor(self.X_train, self.device, self.meta, self.length)
         y = torch.as_tensor(np.asarray(self.y_train), device=self.device)
         loader = torch.utils.data.DataLoader(
             torch.utils.data.TensorDataset(X, y),
@@ -97,6 +102,6 @@ class Solver(BaseSolver):
     def get_result(self):
         return {
             "model": _EEGNetClassifier(
-                self.network, self.device, self.batch_size, self.meta
+                self.network, self.device, self.batch_size, self.meta, self.length
             )
         }

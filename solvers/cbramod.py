@@ -16,7 +16,7 @@ import numpy as np
 import torch
 from braindecode.models import CBraMod
 
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
 from benchmark_utils.eeg import to_model_rate
 
 CBRAMOD_SFREQ = 200
@@ -47,14 +47,14 @@ class Solver(BaseTSFMSolver):
         return model.to(device).eval()
 
     def embed_batch(self, inputs):
-        results = []
-        for i in range(0, len(inputs), self.batch_size):
-            x = torch.stack(inputs[i : i + self.batch_size]).float().numpy()
-            x = to_model_rate(x.transpose(0, 2, 1), self.meta, CBRAMOD_SFREQ)
+        def embed(x):  # (B, T, C) -> B vectors of C * D
+            x = to_model_rate(
+                x.float().numpy().transpose(0, 2, 1), self.meta, CBRAMOD_SFREQ
+            )
             x = x / 100  # µV to the 100 µV unit of the pretraining
             x = torch.from_numpy(np.ascontiguousarray(x)).float().to(self.device)
             with torch.no_grad():
                 tokens = self.model(x)  # (B, C, n_patches, D)
-            emb = tokens.mean(dim=2).flatten(1).cpu().numpy().astype(np.float32)
-            results.extend(torch.from_numpy(row) for row in emb)
-        return results
+            return tokens.mean(dim=2).flatten(1).float().cpu()
+
+        return embed_in_batches(inputs, embed, self.batch_size)

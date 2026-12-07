@@ -102,8 +102,12 @@ class Dataset(BaseDataset):
                 train_size=20,
             )
 
-        # Convert to list of (T, C) arrays so variable-length datasets work too
-        X_train, X_test = list(X_tr), list(X_te)
+        # One (T, C) array per series, without the trailing NaN rows that
+        # tslearn adds to pad the variable-length datasets.
+        X_train, X_test = (
+            [x[: np.flatnonzero(~np.isnan(x).all(axis=1))[-1] + 1] for x in X]
+            for X in (X_tr, X_te)
+        )
 
         return dict(
             X_train=X_train,
