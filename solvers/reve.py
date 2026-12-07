@@ -34,11 +34,11 @@ class Solver(BaseTSFMSolver):
     ----------
     checkpoint : str
         Hugging Face repository of the pretrained weights.
-    pooler : {"mean", "max", "last", "flatten"}
-        "mean", "max" and "last" pool the tokens of each channel over time
-        with the shared ``POOLERS`` (C * D features), as the other foundation
-        models. "flatten" keeps every token (C * P * D), the REVE paper's
-        linear probing without pooling.
+    pooler : {"flatten", "mean", "max", "last"}
+        "flatten" keeps every token (C * P * D features), the REVE paper's
+        linear probing without pooling. "mean", "max" and "last" pool the
+        tokens of each channel over time with the shared ``POOLERS`` (C * D),
+        as the other foundation models.
     batch_size : int
         Number of windows per forward pass.
     """
@@ -49,7 +49,7 @@ class Solver(BaseTSFMSolver):
 
     parameters = {
         "checkpoint": ["brain-bzh/reve-base"],
-        "pooler": ["mean"],
+        "pooler": ["flatten"],
         "batch_size": [64],
     }
 
