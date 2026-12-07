@@ -28,11 +28,15 @@ import torch
 from chronos import Chronos2Pipeline, Chronos3Pipeline
 from einops import rearrange
 
-from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
+from benchmark_utils.base_solver import (
+    BaseTSFMSolver,
+    LinearProbeHead,
+    embed_in_batches,
+)
 from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
-class Solver(BaseTSFMSolver):
+class Solver(LinearProbeHead, BaseTSFMSolver):
     """Chronos-2 and Chronos-3 zero-shot solver.
 
     Parameters
@@ -56,11 +60,6 @@ class Solver(BaseTSFMSolver):
     parameters = {
         "version": ["2", "3-base"],
         "cross_learning": [True],
-        "classifier": ["log_reg"],
-        "penalty": ["l2"],
-        "C": [1.0],
-        "alpha": [1.0],
-        "n_estimators": [100],
     }
 
     @property

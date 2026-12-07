@@ -16,10 +16,14 @@ import torch
 from einops import rearrange
 from toto2 import Toto2Model
 
-from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
+from benchmark_utils.base_solver import (
+    BaseTSFMSolver,
+    LinearProbeHead,
+    embed_in_batches,
+)
 
 
-class Solver(BaseTSFMSolver):
+class Solver(LinearProbeHead, BaseTSFMSolver):
     """Datadog Toto-2.0 zero-shot solver."""
 
     name = "Toto-2.0"
@@ -38,11 +42,6 @@ class Solver(BaseTSFMSolver):
         "decode_block_size": [None],
         "patch_size": [32],
         "layer": [None],
-        "classifier": ["log_reg"],
-        "penalty": ["l2"],
-        "C": [1.0],
-        "alpha": [1.0],
-        "n_estimators": [100],
     }
 
     test_config = {
