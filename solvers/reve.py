@@ -7,9 +7,8 @@ those datasets are skipped. Windows are resampled to 200 Hz, the rate of its
 pretraining, and divided by 100, the default scaling of REVE's downstream
 evaluation (its pretraining z-scores whole recordings, so there is no unit to
 match). Other series run on stand-in electrodes (see
-:mod:`benchmark_utils.eeg`), z-scored and clipped at 15 as in its pretraining.
-Their tokens are pooled into one embedding as set by ``pooler``, and a linear
-probe classifies it.
+:mod:`benchmark_utils.eeg`). Their tokens are pooled into one embedding as
+set by ``pooler``, and a linear probe classifies it.
 
 References:
     https://huggingface.co/brain-bzh/reve-base
@@ -91,12 +90,7 @@ class Solver(BaseTSFMSolver):
             x = torch.stack(inputs[i : i + self.batch_size]).float().numpy()
             x = to_model_rate(x.transpose(0, 2, 1), self.meta, REVE_SFREQ)
             x = torch.from_numpy(np.ascontiguousarray(x)).float().to(self.device)
-            if "sfreq" in self.meta:  # EEG, in µV
-                x = x / UV_SCALE
-            else:  # z-scored and clipped at 15 sigma, as REVE's pretraining
-                mean = x.mean(dim=(1, 2), keepdim=True)
-                std = x.std(dim=(1, 2), keepdim=True).clamp_min(1e-10)
-                x = ((x - mean) / std).clamp(-15, 15)
+            x = x / UV_SCALE
             with torch.no_grad():
                 tokens = self.model(x, return_features=True)["features"]  # (B, C, P, D)
             tokens = tokens.cpu().numpy()
