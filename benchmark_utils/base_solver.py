@@ -26,6 +26,20 @@ TaskType = Literal[
 # ---------------------------------------------------------------------------
 
 
+def to_length(series, length):
+    """A ``(T, C)`` series linearly interpolated to ``length`` steps.
+
+    For the models that need one input length per dataset.
+    """
+    x = np.asarray(series, dtype=np.float32)
+    if len(x) == length:
+        return x
+    old, new = np.linspace(0, 1, len(x)), np.linspace(0, 1, length)
+    return np.stack([np.interp(new, old, col) for col in x.T], axis=1).astype(
+        np.float32
+    )
+
+
 def embed_in_batches(inputs, embed, batch_size):
     """Run ``embed`` on stacks of equal-shape inputs, in the order of ``inputs``.
 

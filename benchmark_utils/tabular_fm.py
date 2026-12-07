@@ -24,7 +24,7 @@ from sklearn.preprocessing import FunctionTransformer
 from tabicl.forecast import TabICLForecaster
 from tabicl.forecast._engine import ForecastEngine
 
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, to_length
 from benchmark_utils.forecasting_constants import (
     CANONICAL_QUANTILE_LEVELS,
     safe_freq,
@@ -34,8 +34,16 @@ from benchmark_utils.forecasting_constants import (
 SYNTH_TS_START = "2000-01-01"
 
 
-def to_tabular(X):
-    """Flatten a list of ``(T, C)`` samples into an ``(N, T*C)`` matrix."""
+def to_tabular(X, length=None):
+    """Flatten a list of ``(T, C)`` samples into an ``(N, T*C)`` matrix.
+
+    ``length``, when given, interpolates every sample to that many steps.
+    """
+    if length is not None:
+        X = [
+            to_length(x if np.ndim(x) == 2 else np.asarray(x)[:, None], length)
+            for x in X
+        ]
     arr = np.asarray(X, dtype=np.float32)  # (N, T) or (N, T, C)
     if arr.ndim == 3:
         arr = arr.reshape(arr.shape[0], -1)  # flatten C into features
@@ -221,6 +229,9 @@ class TabularFMSolver(BaseTSFMSolver):
 
     def build_adapter(self, task, model):
         if task == "classification":
+            # One feature row length per dataset: the longest training sample.
+            length = max(len(x) for x in self.X_train)
+            model[0].set_params(kw_args={"length": length})
             return model.fit(self.X_train, np.asarray(self.y_train))
         return super().build_adapter(task, model)
 

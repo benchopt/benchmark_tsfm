@@ -21,7 +21,7 @@ import torch
 from braindecode.models import REVE
 
 from benchmark_utils.adapters import POOLERS
-from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
+from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches, to_length
 from benchmark_utils.eeg import channel_names, to_model_rate
 
 REVE_SFREQ = 200
@@ -85,6 +85,10 @@ class Solver(BaseTSFMSolver):
 
     def embed_batch(self, inputs):
         pooler = None if self.pooler == "flatten" else POOLERS[self.pooler]()
+        if pooler is None:
+            # Flattened tokens grow with the length: one length per dataset.
+            length = max(len(x) for x in self.X_train)
+            inputs = [torch.from_numpy(to_length(x.numpy(), length)) for x in inputs]
 
         def embed(x):  # (B, T, C) -> B vectors
             x = to_model_rate(
