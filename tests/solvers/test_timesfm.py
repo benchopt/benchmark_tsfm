@@ -182,7 +182,7 @@ def test_2p5_loads_on_one_device_without_torch_compile(make_solver, monkeypatch)
     )
     assert solver.load_model("cuda", torch.bfloat16) is backend
     loader.assert_called_once_with(
-        "google/timesfm-2.5-200m-pytorch", revision=None, torch_compile=False
+        "google/timesfm-2.5-200m-pytorch", torch_compile=False
     )
     assert backend.model.device_count == 1
 
@@ -239,20 +239,15 @@ def test_3p0_loading_arguments(make_solver, monkeypatch):
     loader.assert_called_once_with(
         "google/timesfm-3.0-pytorch",
         device="cpu",
-        revision=None,
         per_core_batch_size=16,
     )
 
 
-@pytest.mark.parametrize("univariate", [False, True])
-def test_3p0_channel_grouping(make_solver, univariate):
+def test_3p0_channel_grouping(make_solver):
     solver = make_solver("3.0")
-    solver.univariate = univariate
     inputs = [torch.ones(2, 2), torch.ones(2, 1), torch.ones(2, 2)]
     solver.forecast_batch(inputs, [], 3)
     calls = [[c.shape for c in contexts] for contexts, _ in solver.model.calls]
-    if univariate:
-        assert calls == [[(2, 2), (1, 2), (2, 2)]]
-    else:  # Only series with equal channel counts are batched together.
-        assert calls == [[(2, 2), (2, 2)], [(1, 2)]]
-    assert all(flag == univariate for _, flag in solver.model.calls)
+    # Only series with equal channel counts are batched together.
+    assert calls == [[(2, 2), (2, 2)], [(1, 2)]]
+    assert not any(flag for _, flag in solver.model.calls)
