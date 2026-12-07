@@ -21,7 +21,7 @@ import torch
 from braindecode.models import REVE
 
 from benchmark_utils.adapters import POOLERS
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
 from benchmark_utils.eeg import channel_names, to_model_rate
 
 REVE_SFREQ = 200
@@ -85,10 +85,11 @@ class Solver(BaseTSFMSolver):
 
     def embed_batch(self, inputs):
         pooler = None if self.pooler == "flatten" else POOLERS[self.pooler]()
-        results = []
-        for i in range(0, len(inputs), self.batch_size):
-            x = torch.stack(inputs[i : i + self.batch_size]).float().numpy()
-            x = to_model_rate(x.transpose(0, 2, 1), self.meta, REVE_SFREQ)
+
+        def embed(x):  # (B, T, C) -> B vectors
+            x = to_model_rate(
+                x.float().numpy().transpose(0, 2, 1), self.meta, REVE_SFREQ
+            )
             x = torch.from_numpy(np.ascontiguousarray(x)).float().to(self.device)
             x = x / UV_SCALE
             with torch.no_grad():
@@ -97,6 +98,6 @@ class Solver(BaseTSFMSolver):
             if pooler is not None:
                 # (B, C, P, D) -> (B, P, C, D), the poolers' convention -> (B, C, D)
                 tokens = pooler.pool(tokens.transpose(0, 2, 1, 3))
-            emb = tokens.reshape(len(tokens), -1)
-            results.extend(torch.from_numpy(row) for row in emb)
-        return results
+            return torch.from_numpy(tokens.reshape(len(tokens), -1))
+
+        return embed_in_batches(inputs, embed, self.batch_size)
