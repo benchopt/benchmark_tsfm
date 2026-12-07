@@ -84,7 +84,7 @@ def test_leaderboard_rows():
     )
 
 
-def test_failed_run_scores_zero():
+def test_failed_run_scores_worst():
     df = _results()
     failed = (df["solver_name"] == "Best") & (df["dataset_name"] == "C1")
     board = {b["key"]: b for b in build_leaderboard(df[~failed])["boards"]}
@@ -92,4 +92,4 @@ def test_failed_run_scores_zero():
     # The failed dataset is kept, with the worst score for Best.
     assert len(clf["datasets"]) == 3
     best = next(m for m in clf["models"] if m["name"] == "Best")
-    assert best["scores"][[d["name"] for d in clf["datasets"]].index("C1")] == 0
+    assert best["scores"][[d["name"] for d in clf["datasets"]].index("C1")] is None  # shown as "failed"

@@ -269,7 +269,7 @@ def _task_board(df, key):
     if primary not in df or df[primary].isna().all():
         return None, None, None
     # A solver that failed on a dataset of the task gets the worst score there:
-    # 0 if higher is better, an infinite error otherwise.
+    # -inf if higher is better, +inf otherwise (exported as None, "failed").
     scores = pivot(df, primary).fillna(-np.inf if is_higher_better(primary) else np.inf)
     # Per dataset, the raw metric is shown: drop the "r" of "relative".
     raw_label = primary_label[1:] if relative else primary_label
