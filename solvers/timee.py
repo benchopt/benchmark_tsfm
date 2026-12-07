@@ -60,10 +60,12 @@ class _TimeeAdapter(BaseTSFMAdapter):
             )
         return _to_timee_array([self.X_train[i] for i in keep]), self.y_train[keep]
 
+    MAX_CONTEXT = 8192  # training windows; larger contexts run out of GPU memory
+
     def predict(self, x):
-        # The whole training set as context. When the GPU refuses even a single
-        # test window, the context is halved and the prediction starts over.
-        size = len(self.y_train)
+        # When the GPU refuses even a single test window, the context is halved
+        # and the prediction starts over.
+        size = min(len(self.y_train), self.MAX_CONTEXT)
         while True:
             X_train, y_train = self._context(size)
             try:
