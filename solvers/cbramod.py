@@ -2,7 +2,8 @@
 
 CBraMod (Wang et al., ICLR 2025) is pretrained on TUEG with 1 s patches at
 200 Hz, and its positional encoding takes any montage. Windows are resampled
-to 200 Hz and scaled to units of 100 µV, as in its pretraining. The embedding
+to 200 Hz and scaled to units of 100 µV, as in its pretraining. Other series
+run on stand-in electrodes (see :mod:`benchmark_utils.eeg`). The embedding
 of a window is the mean of its tokens over time, one per channel, and a
 linear probe classifies it.
 
@@ -16,7 +17,7 @@ import torch
 from braindecode.models import CBraMod
 
 from benchmark_utils.base_solver import BaseTSFMSolver
-from benchmark_utils.eeg import resample
+from benchmark_utils.eeg import to_model_rate
 
 CBRAMOD_SFREQ = 200
 
@@ -37,13 +38,6 @@ class Solver(BaseTSFMSolver):
     def supported_tasks(self):
         return {"classification"}
 
-    def skip(self):
-        reason = super().skip()
-        modality = getattr(self.dataset_, "meta", {}).get("modality")
-        if reason is None and modality != "eeg":
-            reason = f"{self.name} needs EEG windows in µV"
-        return reason
-
     @property
     def model_id(self):
         return self.checkpoint
@@ -56,8 +50,9 @@ class Solver(BaseTSFMSolver):
         results = []
         for i in range(0, len(inputs), self.batch_size):
             x = torch.stack(inputs[i : i + self.batch_size]).float().numpy()
-            x = resample(x.transpose(0, 2, 1), self.meta["sfreq"], CBRAMOD_SFREQ)
-            x = torch.from_numpy(np.ascontiguousarray(x) / 100).float().to(self.device)
+            x = to_model_rate(x.transpose(0, 2, 1), self.meta, CBRAMOD_SFREQ)
+            x = x / 100  # µV to the 100 µV unit of the pretraining
+            x = torch.from_numpy(np.ascontiguousarray(x)).float().to(self.device)
             with torch.no_grad():
                 tokens = self.model(x)  # (B, C, n_patches, D)
             emb = tokens.mean(dim=2).flatten(1).cpu().numpy().astype(np.float32)

@@ -20,10 +20,10 @@ import torch
 from momentfm import MOMENTPipeline
 
 from benchmark_utils.adapters import POOLERS
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, LinearProbeHead
 
 
-class Solver(BaseTSFMSolver):
+class Solver(LinearProbeHead, BaseTSFMSolver):
     """Moment foundation model solver.
 
     Supports forecasting (zero-shot), classification (linear probe) and
@@ -44,11 +44,6 @@ class Solver(BaseTSFMSolver):
     parameters = {
         "checkpoint": ["AutonLab/MOMENT-1-large"],
         "pooler": ["mean"],
-        "classifier": ["log_reg"],
-        "penalty": ["l2"],
-        "C": [1.0],
-        "alpha": [1.0],
-        "n_estimators": [100],
     }
 
     test_config = {

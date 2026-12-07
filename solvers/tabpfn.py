@@ -23,17 +23,7 @@ class Solver(TabularFMSolver):
 
     name = "TabPFN-v2"
 
-    requirements = ["pip::tabpfn", "pip::tabicl[forecast]"]
-
-    parameters = {
-        "n_estimators": [8],
-        # A short context keeps per-series fitting tractable; the temporal
-        # features already encode seasonality.
-        "max_context_length": [512],
-        # One regressor is fitted per series: large batches let tabicl's
-        # worker pool start once per dataset rather than per 128 windows.
-        "inference_batch_size": [4096],
-    }
+    requirements = ["pip::tabpfn"]
 
     @staticmethod
     def predict_quantiles(model, X, levels):

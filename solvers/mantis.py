@@ -14,10 +14,10 @@ import torch
 from mantis.architecture import MantisV1, MantisV2
 from mantis.trainer import MantisTrainer
 
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, LinearProbeHead
 
 
-class Solver(BaseTSFMSolver):
+class Solver(LinearProbeHead, BaseTSFMSolver):
     """Mantis time series classification solver."""
 
     name = "Mantis"
@@ -31,10 +31,6 @@ class Solver(BaseTSFMSolver):
         "batch_size": [32],
         "interpolate_to": [512],
         "classifier": ["random_forest"],
-        "penalty": ["l2"],
-        "C": [1.0],
-        "alpha": [1.0],
-        "n_estimators": [100],
     }
 
     @property

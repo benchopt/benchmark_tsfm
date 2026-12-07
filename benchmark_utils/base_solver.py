@@ -285,6 +285,22 @@ class _WindowedEventAdapter(_PerPositionEventAdapter):
         return self.solver.embed(windows)  # (T, D)
 
 
+class LinearProbeHead:
+    """Parameters of the classification head fitted on the embeddings.
+
+    A solver inherits them with ``class Solver(LinearProbeHead,
+    BaseTSFMSolver)``, and overrides the ones it changes.
+    """
+
+    parameters = {
+        "classifier": ["log_reg"],
+        "penalty": ["l2"],
+        "C": [1.0],
+        "alpha": [1.0],
+        "n_estimators": [100],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Base solver
 # ---------------------------------------------------------------------------
