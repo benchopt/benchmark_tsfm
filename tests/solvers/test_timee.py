@@ -58,3 +58,26 @@ def test_adapter_aligns_lengths_without_ensemble():
     assert tr_x.shape == (1, 2, 10) and te_x.shape == (1, 2, 10)
     assert np.isnan(tr_x[:, :, :4]).all()
     assert preds.shape == (1,)
+
+
+class _SmallGpuClassifier(_StubClassifier):
+    """Refuses, as TimEE does on a full GPU, any context above 8 windows."""
+
+    def predict(self, X_train, y_train, X_test):
+        if len(X_train) > 8:
+            raise RuntimeError("GPU OOM even with a single test sample")
+        return super().predict(X_train, y_train, X_test)
+
+
+def test_adapter_halves_the_context_when_the_gpu_refuses():
+    stub = _SmallGpuClassifier()
+    solver = object.__new__(Solver)
+    solver.X_train = [np.ones((6, 1), dtype=np.float32)] * 40
+    solver.y_train = np.arange(40) % 2
+    with pytest.warns(UserWarning, match="context reduced"):
+        preds = solver.build_adapter("classification", stub).predict(
+            [np.ones((6, 1), dtype=np.float32)] * 3
+        )
+    tr_x, tr_y, _ = stub.calls[-1]
+    assert len(tr_x) <= 8 and set(tr_y) == {0, 1}
+    assert preds.shape == (3,)
