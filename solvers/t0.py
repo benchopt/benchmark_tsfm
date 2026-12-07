@@ -14,12 +14,12 @@ Directly supports:
 Additionally provides, through the default adaptation strategies:
   - anomaly_detection : forecast-residual scores.
 
-As fev-bench's T0 entry, each ``forecast_batch`` call is a single
-``T0Forecaster.predict`` over the last 8192 steps, with TFC's four recommended
-adjustments. Each target channel is its own series, with the known covariates
-over the history and the horizon and the past-only ones over the history.
-Without covariates, the targets of a call are forecast jointly, as variates
-of one series per block of ``CROSS_ROWS`` rows (cross-learning).
+Each ``forecast_batch`` call is a single ``T0Forecaster.predict`` over the
+last 8192 steps, with TFC's four recommended adjustments. The channels of a
+window are the variates of one series, with the known covariates over the
+history and the horizon and the past-only ones over the history. Without
+covariates, ``cross_learning`` forecasts the targets of a call jointly, as
+variates of one series per block of ``CROSS_ROWS`` rows, as fev-bench's entry.
 
 References
 ----------
@@ -31,9 +31,10 @@ import os
 import numpy as np
 import torch
 from einops import rearrange
-from t0 import MaskType, T0Forecaster, TimeSeries, VariateType, batch_series
+from t0 import MaskType, T0Forecaster, TimeSeries, VariateType
 
 from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
+from benchmark_utils.covariates import Covariates
 from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 # Deterministic cuBLAS: integer snapping turns kernel noise into whole-unit flips.
@@ -45,11 +46,11 @@ class Solver(BaseTSFMSolver):
 
     Parameters
     ----------
-    checkpoint : str
-        Hugging Face model id of the T0 checkpoint. All published ones
-        work: ``theforecastingcompany/t0-gamma`` (default),
-        ``theforecastingcompany/t0-beta`` and
-        ``theforecastingcompany/t0-alpha``.
+    version : {"gamma", "beta", "alpha"}
+        T0 generation, the ``theforecastingcompany/t0-<version>`` checkpoint.
+    cross_learning : bool
+        Without covariates, forecast the targets of a call jointly. The base
+        solver then gives each call one window per series.
     """
 
     name = "T0"
@@ -59,13 +60,12 @@ class Solver(BaseTSFMSolver):
     requirements = ["pip::tfc-t0[torch]>=0.6.0", "pip::einops"]
 
     parameters = {
-        "checkpoint": ["theforecastingcompany/t0-gamma"],
+        "version": ["gamma"],
+        "cross_learning": [True],
     }
 
-    # Windows per forecast_batch call; cross_learning makes the base solver
-    # give each call one window per series.
+    # Windows per forecast_batch call.
     inference_batch_size = 64
-    cross_learning = True
     CROSS_ROWS = 64
     # A longer history degrades the forecasts (fev epf_de).
     MAX_CONTEXT = 8192
@@ -76,12 +76,12 @@ class Solver(BaseTSFMSolver):
 
     @property
     def model_id(self):
-        return self.checkpoint
+        return f"theforecastingcompany/t0-{self.version}"
 
     def load_model(self, device, dtype):
         # Kept in float32, as in the tfc-t0 examples (dtype is ignored).
         torch.use_deterministic_algorithms(True, warn_only=True)
-        return T0Forecaster.from_pretrained(self.checkpoint).to(device).eval()
+        return T0Forecaster.from_pretrained(self.model_id).to(device).eval()
 
     @property
     def quantile_levels(self):
@@ -114,31 +114,23 @@ class Solver(BaseTSFMSolver):
     def forecast_batch(self, inputs, covariates, prediction_length):
         device = next(self.model.parameters()).device
         contexts = [inp.T.float()[:, -self.MAX_CONTEXT :] for inp in inputs]  # (C, T)
-        # One row per target channel, in the channel order of the windows.
-        rows = [(i, row) for i, ctx in enumerate(contexts) for row in ctx]
-        cov = covariates[0]
-        if cov.hist_covars is not None or cov.future_covars is not None:
-            model_input = TimeSeries.batch(
-                [
-                    self._series(r[None], covariates[i], prediction_length)
-                    for i, r in rows
-                ]
-            ).to(device)
-            kwargs = dict(context_length=model_input.seq_len - prediction_length)
-        else:
-            blocks = []
+        # The channels of a window are one series, with the window's covariates.
+        items = list(zip(contexts, covariates))
+        has_cov = covariates[0].hist_covars is not None or (
+            covariates[0].future_covars is not None
+        )
+        if self.cross_learning and not has_cov:
+            rows = [row for ctx in contexts for row in ctx]
+            items = []
             for start in range(0, len(rows), self.CROSS_ROWS):
-                block = [r for _, r in rows[start : start + self.CROSS_ROWS]]
+                block = rows[start : start + self.CROSS_ROWS]
                 width = max(len(r) for r in block)
                 pad = torch.nn.functional.pad
-                blocks.append(
-                    torch.stack(
-                        [pad(r, (width - len(r), 0), value=torch.nan) for r in block]
-                    )
-                )
-            context, mask, group_ids = batch_series(blocks)
-            model_input = context.to(device)
-            kwargs = dict(mask=mask.to(device), group_ids=group_ids.to(device))
+                block = [pad(r, (width - len(r), 0), value=torch.nan) for r in block]
+                items.append((torch.stack(block), Covariates()))
+        model_input = TimeSeries.batch(
+            [self._series(t, c, prediction_length) for t, c in items]
+        ).to(device)
         with torch.inference_mode():
             out = self.model.predict(
                 model_input,
@@ -148,7 +140,7 @@ class Solver(BaseTSFMSolver):
                 symmetric_averaging=True,
                 clip_nonnegative=True,
                 snap_integers=True,
-                **kwargs,
+                context_length=model_input.seq_len - prediction_length,
             )
         # out.quantiles: (sum C_i, H, Q), the target rows in input order
         rows = out.quantiles.float().cpu().split([c.shape[0] for c in contexts])
@@ -156,7 +148,7 @@ class Solver(BaseTSFMSolver):
 
     @staticmethod
     def _series(target, cov, horizon):
-        """One series: the (V, T) target rows with their covariates."""
+        """One series: the (C, T) target rows with their covariates."""
         n_ctx = target.shape[-1]
         known = None
         if cov.future_covars is not None:

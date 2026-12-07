@@ -27,10 +27,10 @@ class Solver(BaseTSFMSolver):
 
     Parameters
     ----------
-    checkpoint : str
-        "TiRex-2", or the leaderboard checkpoints trained without their
-        benchmark's data: "TiRex-2-fevbench" and "TiRex-2-gifteval-zs"
-        (8192-step context, 928-step horizon).
+    version : str
+        "2", or the leaderboard checkpoints trained without their benchmark's
+        data: "2-fevbench" and "2-gifteval-zs" (8192-step context, 928-step
+        horizon), the ``NX-AI/TiRex-<version>`` checkpoint.
     """
 
     name = "TiRex2"
@@ -40,7 +40,7 @@ class Solver(BaseTSFMSolver):
     sampling_strategy = "run_once"
 
     parameters = {
-        "checkpoint": ["TiRex-2"],
+        "version": ["2"],
     }
 
     @property
@@ -49,7 +49,7 @@ class Solver(BaseTSFMSolver):
 
     @property
     def model_id(self) -> str:
-        return f"NX-AI/{self.checkpoint}"
+        return f"NX-AI/TiRex-{self.version}"
 
     def load_model(self, device, dtype):
         return load_model(self.model_id, device=torch.device(device).type)

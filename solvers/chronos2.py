@@ -37,11 +37,10 @@ class Solver(BaseTSFMSolver):
 
     Parameters
     ----------
-    version : {"2", "3"}
-        Chronos generation.
-    model_size : str
-        Model variant: "tiny", "mini", "small", "base", "large" for Chronos-2,
-        "small", "base", "large" for Chronos-3.
+    version : str
+        Checkpoint: "2" (the leaderboard Chronos-2) or "2-small" for
+        Chronos-2, "3-tiny", "3-mini", "3-small", "3-base" or "3-large" for
+        Chronos-3.
     cross_learning : bool
         Share information across the series of a batch.
     """
@@ -51,12 +50,11 @@ class Solver(BaseTSFMSolver):
     # Chronos-2 batches internally, so each call gets a whole window group.
     inference_batch_size = sys.maxsize
     batch_size = 100
-    
+
     requirements = ["pip::chronos-forecasting>=3.0", "pip::einops"]
 
     parameters = {
-        "version": ["2", "3"],
-        "model_size": ["small"],
+        "version": ["2", "3-base"],
         "cross_learning": [True],
         "classifier": ["log_reg"],
         "penalty": ["l2"],
@@ -71,15 +69,13 @@ class Solver(BaseTSFMSolver):
 
     @property
     def model_id(self):
-        if self.version == "3":
-            return f"amazon/chronos-3-{self.model_size}"
-        if self.model_size == "base":
-            # Leaderboard checkpoint; no autogluon/chronos-2-base on HF.
+        if self.version == "2":
             return "amazon/chronos-2"
-        return f"autogluon/chronos-2-{self.model_size}"
+        org = "amazon" if self.version.startswith("3") else "autogluon"
+        return f"{org}/chronos-{self.version}"
 
     def load_model(self, device, dtype):
-        if self.version == "3":
+        if self.version.startswith("3"):
             # Without dtype, the pipeline keeps the float16 checkpoint on CUDA.
             return Chronos3Pipeline.from_pretrained(self.model_id, device_map=device)
         return Chronos2Pipeline.from_pretrained(
