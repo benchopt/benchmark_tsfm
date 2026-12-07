@@ -6,7 +6,7 @@ primary metric of its task.
 
 from benchopt import BasePlot
 
-from benchmark_utils.elo import ELO_ANCHOR, N_BOOTSTRAP
+from benchmark_utils.elo import N_BOOTSTRAP
 from benchmark_utils.plot_utils import leaderboard_columns, leaderboard_rows
 
 
@@ -23,9 +23,7 @@ class Plot(BasePlot):
     def get_metadata(self, df):
         return {
             "title": (
-                f"Overall leaderboard — Elo (BT-MLE, bootstrap N={N_BOOTSTRAP}, "
-                f"baseline in italics = {ELO_ANCHOR:.0f})"
-                " + primary metric of each task"
+                f"Overall leaderboard — Elo (BT-MLE, bootstrap N={N_BOOTSTRAP})"
             ),
             "columns": leaderboard_columns(df, "overall"),
         }

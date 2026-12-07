@@ -6,7 +6,7 @@ across the datasets, lower is better.
 
 from benchopt import BasePlot
 
-from benchmark_utils.elo import ELO_ANCHOR, N_BOOTSTRAP
+from benchmark_utils.elo import N_BOOTSTRAP
 from benchmark_utils.plot_utils import leaderboard_columns, leaderboard_rows
 
 
@@ -23,9 +23,7 @@ class Plot(BasePlot):
     def get_metadata(self, df):
         return {
             "title": (
-                f"Forecasting leaderboard — Elo (BT-MLE, bootstrap N={N_BOOTSTRAP}, "
-                f"baseline in italics = {ELO_ANCHOR:.0f})"
-                " + geometric mean of (model / Seasonal Naive) per metric"
+                f"Forecasting leaderboard — Elo (BT-MLE, bootstrap N={N_BOOTSTRAP})"
             ),
             "columns": leaderboard_columns(df, "forecasting"),
         }
