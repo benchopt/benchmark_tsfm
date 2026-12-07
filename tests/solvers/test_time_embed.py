@@ -21,7 +21,7 @@ LENGTHS = [150, 37, 1030, 513]  # not multiples of any patch length, nor sorted
 
 @pytest.fixture(scope="module", params=SOLVERS, ids=lambda S: S.name)
 def solver(request):
-    solver = request.param.get_instance(**getattr(request.param, "test_config", {}))
+    solver = request.param.get_instance(**(request.param.test_config or {}))
     rng = np.random.default_rng(0)
     X = [rng.standard_normal((64, 2)).astype(np.float32) for _ in range(4)]
     solver.set_objective(X, np.arange(4) % 2, "classification", n_classes=2)
