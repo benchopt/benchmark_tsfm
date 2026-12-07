@@ -4,8 +4,8 @@ Directly supports:
   - forecasting : zero-shot via ``Toto2Model.forecast``
 
 Additionally provides:
-  - ``embed_batch``: pooled transformer patch embeddings for classification
-    and anomaly detection via the default adaptation strategies.
+  - ``time_embed_batch``: transformer patch embeddings, which the base solver
+    mean-pools for classification.
 
 References:
     https://github.com/datadog/toto
@@ -13,9 +13,9 @@ References:
 
 import numpy as np
 import torch
+from einops import rearrange
 from toto2 import Toto2Model
 
-from benchmark_utils.adapters import POOLERS
 from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
 
 
@@ -26,6 +26,7 @@ class Solver(BaseTSFMSolver):
 
     requirements = [
         "pip::torch>=2.5",
+        "pip::einops",
         "pip::toto-2 @ git+https://github.com/DataDog/toto.git#subdirectory=toto2",
     ]
 
@@ -37,7 +38,6 @@ class Solver(BaseTSFMSolver):
         "decode_block_size": [None],
         "patch_size": [32],
         "layer": [None],
-        "pooler": ["mean"],
         "classifier": ["log_reg"],
         "penalty": ["l2"],
         "C": [1.0],
@@ -110,8 +110,8 @@ class Solver(BaseTSFMSolver):
             results.append(quantiles[:, 0].float().cpu().permute(2, 1, 0))
         return results
 
-    def embed_batch(self, inputs):
-        pooler = POOLERS[self.pooler]()
+    def time_embed_batch(self, inputs):
+        """One (patches, C * D) array per (T, C) input."""
         device = next(self.model.parameters()).device
         if self.layer is None:
             hook_module = self.model.transformer
@@ -123,7 +123,7 @@ class Solver(BaseTSFMSolver):
             lambda _, __, out: captured.update(h=out.detach())
         )
 
-        def embed(x):  # (B, T, C) -> B vectors of C * D
+        def embed(x):  # (B, T, C) -> B windows of (patches, C * D)
             batch = x.float().cpu().numpy().transpose(0, 2, 1)  # Toto takes (B, C, T)
             if self.context_length is not None:
                 batch = batch[..., -self.context_length :]
@@ -142,10 +142,7 @@ class Solver(BaseTSFMSolver):
                         batch.shape[:2], dtype=torch.long, device=device
                     ),
                 )
-            # (B, C, T_patch, D) -> (B, T_patch, C, D), the pooler convention
-            emb = captured["h"].transpose(1, 2).float().cpu().numpy()
-            pooled = pooler.pool(emb)  # (B, C, D)
-            return torch.from_numpy(pooled.reshape(len(x), -1).astype(np.float32))
+            return rearrange(captured["h"].float().cpu(), "b c p d -> b p (c d)")
 
         try:
             return embed_in_batches(inputs, embed, 64)

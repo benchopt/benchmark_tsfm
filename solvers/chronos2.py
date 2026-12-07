@@ -4,8 +4,8 @@ Directly supports:
   - forecasting : zero-shot via ``Chronos2Pipeline.predict_quantiles``
 
 Additionally provides:
-  - ``embed_batch``: pooled encoder embeddings for classification and
-    anomaly detection via the default adaptation strategies.
+  - ``time_embed_batch``: encoder embeddings of the context patches, which the
+    base solver mean-pools for classification.
 
 Model loading is done in ``set_objective`` (untimed). Inference batches
 (series, cutoff) pairs into ``Chronos2Pipeline.predict_quantiles`` calls:
@@ -25,7 +25,6 @@ import torch
 from chronos.chronos2 import Chronos2Pipeline
 from einops import rearrange
 
-from benchmark_utils.adapters import POOLERS
 from benchmark_utils.base_solver import BaseTSFMSolver, embed_in_batches
 from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
@@ -37,8 +36,6 @@ class Solver(BaseTSFMSolver):
     ----------
     model_size : str
         Chronos-2 model variant: "tiny", "mini", "small", "base", "large".
-    pooler : {"mean", "max", "last"}
-        Pooling strategy over the time-token axis for embed_batch.
     cross_learning : bool
         Share information across the series of a batch.
     """
@@ -54,7 +51,6 @@ class Solver(BaseTSFMSolver):
     parameters = {
         "model_size": ["small"],
         "cross_learning": [True],
-        "pooler": ["mean"],
         "classifier": ["log_reg"],
         "penalty": ["l2"],
         "C": [1.0],
@@ -115,17 +111,16 @@ class Solver(BaseTSFMSolver):
             )
         return [rearrange(pred, "c h q -> h c q") for pred in output]
 
-    def embed_batch(self, inputs):
-        pooler = POOLERS[self.pooler]()
+    def time_embed_batch(self, inputs):
+        """One (patches, C * D) array per (T, C) input."""
 
-        def embed(x):  # (B, T, C) -> B vectors of C * D
+        def embed(x):  # (B, T, C) -> B windows of (patches, C * D)
             # Chronos-2 treats NaN as missing, but +/-inf would make it all NaN.
             x = torch.where(torch.isfinite(x), x, torch.nan)
             with torch.no_grad():
-                embeddings, _ = self.model.embed(x.transpose(1, 2))  # (C, T_tok, D)
-            # (B, C, T_tok, D) -> (B, T_tok, C, D), the pooler convention
-            emb = torch.stack(list(embeddings)).float().cpu().numpy()
-            pooled = pooler.pool(emb.transpose(0, 2, 1, 3))  # (B, C, D)
-            return torch.from_numpy(pooled.reshape(len(x), -1).astype(np.float32))
+                embeddings, _ = self.model.embed(x.transpose(1, 2))  # (C, P + 2, D)
+            # The last two tokens are [REG] and the output patch.
+            emb = torch.stack(list(embeddings))[:, :, :-2].float().cpu()
+            return rearrange(emb, "b c p d -> b p (c d)")
 
         return embed_in_batches(inputs, embed, 256)
