@@ -19,9 +19,7 @@ LENGTHS = [150, 37, 1030, 513]  # not multiples of any patch length, nor sorted
 @pytest.fixture(scope="module", params=SOLVER_FILES, ids=lambda p: p.stem)
 def solver(request):
     (Solver,) = [
-        S
-        for S in BENCHMARK.get_solvers()
-        if Path(getattr(S, "_module_filename", "")) == request.param
+        S for S in BENCHMARK.get_solvers() if Path(S._module_filename) == request.param
     ]
     if not Solver.is_installed():
         pytest.skip(f"{Solver.name} is not installed")
