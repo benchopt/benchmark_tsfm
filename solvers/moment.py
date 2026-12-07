@@ -109,15 +109,18 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
 
     def time_embed_batch(self, inputs):
         """One (patches, C * D) array per (T, C) input."""
-        # MOMENT-1 is pretrained on 512-step windows (64 patches): each series
-        # is left-padded with NaN to a multiple of 512, cut into windows
-        # embedded independently, and its padded patches are dropped again.
+        # MOMENT-1 reads 512-step windows: series are left-padded to a multiple
+        # of 512 and the padded patches dropped. A partly missing patch is
+        # masked, so the first patch is completed with the first value.
         device = next(self.model.parameters()).device
-        context = 64 * self.model.patch_len
+        patch_len = self.model.patch_len
+        context = 64 * patch_len
         windows, counts, pads = [], [], []
         for inp in inputs:
             pad = (-inp.shape[0]) % context
-            x = torch.nn.functional.pad(inp.float().T, (pad, 0), value=torch.nan)
+            x = inp.float().T
+            x = torch.cat([x[:, :1].expand(-1, pad % patch_len), x], dim=1)
+            x = torch.nn.functional.pad(x, (pad - pad % patch_len, 0), value=torch.nan)
             series_windows = x.reshape(len(x), -1, context).permute(1, 2, 0)
             windows.extend(series_windows)  # (context, C) each
             counts.append(len(series_windows))
@@ -133,9 +136,10 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
                 )
             return rearrange(out.embeddings.float().cpu(), "b c p d -> b p (c d)")
 
-        embs = iter(embed_in_batches(windows, embed, self.EMBED_BATCH_SIZE))
-        results = []
+        embs = embed_in_batches(windows, embed, self.EMBED_BATCH_SIZE)
+        results, start = [], 0
         for n, pad in zip(counts, pads):
-            emb = torch.cat([next(embs) for _ in range(n)])
-            results.append(emb[pad // self.model.patch_len :])
+            results.append(torch.cat(embs[start : start + n])[pad // patch_len :])
+            embs[start : start + n] = [None] * n  # frees the windows as we go
+            start += n
         return results

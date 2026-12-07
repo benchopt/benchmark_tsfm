@@ -98,7 +98,7 @@ class _SolverEmbedEncoder:
 class _SolverTimeEmbedPooledEncoder:
     """Wraps BaseTSFMSolver.time_embed() with mean pooling for LinearProbeAdapter."""
 
-    CHUNK = 512  # series per time_embed call
+    CHUNK_VALUES = 2**21  # input values (T * C) per time_embed call
 
     def __init__(self, solver: "BaseTSFMSolver") -> None:
         self.solver = solver
@@ -110,12 +110,13 @@ class _SolverTimeEmbedPooledEncoder:
         else:
             X = np.asarray(X, dtype=np.float32)
             series_list = [X] if X.ndim <= 2 else list(X)
-        # Pooled chunk by chunk: the per-patch embeddings of a whole dataset of
-        # long windows do not fit in memory.
+        # Pooled chunk by chunk, sized on the input values: the per-patch
+        # embeddings of many long or many-channel series do not fit in memory.
+        chunk_id = np.cumsum([np.size(x) for x in series_list]) // self.CHUNK_VALUES
         pooled = []
-        for start in range(0, len(series_list), self.CHUNK):
-            time_embs = self.solver.time_embed(series_list[start : start + self.CHUNK])
-            pooled.extend(emb.mean(axis=0) for emb in time_embs)  # (D,) each
+        for c in np.unique(chunk_id):
+            chunk = [series_list[i] for i in np.flatnonzero(chunk_id == c)]
+            pooled.extend(emb.mean(axis=0) for emb in self.solver.time_embed(chunk))
         return np.stack(pooled, axis=0)  # (B, D)
 
 
