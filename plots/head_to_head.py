@@ -2,7 +2,7 @@
 
 from benchopt import BasePlot
 
-from benchmark_utils.plot_utils import board_keys, board_scores, win_rates
+from benchmark_utils.plot_utils import board_options, board_scores, win_rates
 
 
 class Plot(BasePlot):
@@ -10,10 +10,13 @@ class Plot(BasePlot):
 
     name = "Head to head"
     type = "table"
-    options = {"task": board_keys}
+    options = {"task": board_options}
 
     def plot(self, df, task):
-        wins = win_rates(*board_scores(df, task)[:2])
+        board = board_scores(df, task)
+        if board is None:
+            return []
+        wins = win_rates(*board[:2])
         # Strongest models first.
         wins = wins.loc[wins.sum(axis=1).sort_values(ascending=False).index]
         return [
@@ -22,9 +25,9 @@ class Plot(BasePlot):
         ]
 
     def get_metadata(self, df, task):
-        models = board_scores(df, task)[0].index
+        board = board_scores(df, task)
         return {
             "title": f"Head to head ({task}) — share of the datasets on which "
             "the row model beats the column model",
-            "columns": ["Model", *models],
+            "columns": ["Model", *([] if board is None else board[0].index)],
         }

@@ -5,11 +5,11 @@ import pandas as pd
 
 from benchmark_utils.plot_utils import (
     board_keys,
+    board_options,
     board_scores,
-    leaderboard_columns,
-    leaderboard_rows,
     win_rates,
 )
+from plots.leaderboard import leaderboard_columns, leaderboard_rows
 
 
 def _results():
@@ -73,3 +73,57 @@ def test_failed_run_scores_worst():
     # The failed dataset is kept, with the worst score for Best.
     assert scores.shape[1] == 3
     assert scores.loc["Best", "C1"] == -np.inf  # shown as "failed"
+    # In its metrics, it counts as the worst score of C1, with a star.
+    rows = {r[1]: r for r in leaderboard_rows(df[~failed], "classification")}
+    full = {r[1]: r for r in leaderboard_rows(df, "classification")}
+    assert rows["Best"][7].endswith("*")
+    assert rows["Worst"][7] < float(rows["Best"][7][:-1]) < full["Best"][7]
+    assert rows["Worst"][7] == full["Worst"][7]
+
+
+def test_dataset_without_the_primary_metric():
+    df = _results()
+    # Like Enedis: forecasting datasets that report MAE but no WQL.
+    other = df[df["objective_wql"].notna()].rename(columns={"objective_wql": "mae"})
+    other = other.assign(
+        dataset_name="E" + other["dataset_name"], objective_mae=other["mae"]
+    )
+    df = pd.concat([df, other.drop(columns="mae")], ignore_index=True)
+
+    scores, metric_of, _ = board_scores(df, "forecasting")
+    assert list(scores.columns) == ["EF1", "EF2", "EF3", "F1", "F2", "F3"]
+    assert metric_of["F1"] == ("objective_wql", "WQL")
+    assert metric_of["EF1"] == ("objective_mae", "MAE")
+    # Each metric is aggregated over the datasets that report it.
+    columns = leaderboard_columns(df, "forecasting")
+    assert columns[7:9] == ["rWQL ↓", "rMAE ↓"]
+    row = leaderboard_rows(df, "forecasting")[0]
+    assert row[7] is not None and row[8] is not None
+    # A run with only such datasets still has a forecasting board.
+    only = df[df["objective_wql"].isna()]
+    assert board_keys(only) == ["overall", "forecasting", "classification"]
+
+
+def test_relative_metric_has_the_same_baseline_on_every_board():
+    df = _results()
+    # Like SeasonalNaive, a baseline that only runs the forecasting task is
+    # not on the overall board.
+    df = df[(df["solver_name"] != "SeasonalNaive") | df["objective_wql"].notna()]
+    forecasting = {r[1]: r[7] for r in leaderboard_rows(df, "forecasting")}
+    assert forecasting["*SeasonalNaive*"] == 1
+    assert leaderboard_columns(df, "overall")[7] == "rWQL ↓"
+    overall = {r[1]: r[7] for r in leaderboard_rows(df, "overall")}
+    assert overall == {s: forecasting[s] for s in ("Best", "Worst")}
+    # Without any baseline, the metric is the plain mean.
+    df = df[df["solver_name"] != "SeasonalNaive"]
+    assert leaderboard_columns(df, "forecasting")[7] == "WQL ↓"
+
+
+def test_no_board():
+    df = _results()
+    df = df[df["solver_name"] == "Best"]
+    assert board_keys(df) == []
+    # A plot option cannot be empty: the plots show the empty overall board.
+    assert board_options(df) == ["overall"]
+    assert board_scores(df, "overall") is None
+    assert leaderboard_rows(df, "overall") == []

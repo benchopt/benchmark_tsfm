@@ -1,0 +1,5 @@
+hidden_plots:
+  - objective_curve
+  - boxplot
+  - bar-chart
+  - table

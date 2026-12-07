@@ -1,16 +1,18 @@
-"""Leaderboards shared by the benchopt plots.
+"""Boards shared by the benchopt plots.
 
-Per task of ``TASKS``, and overall, a "board" ranks the solvers by Elo, with
-their aggregated metrics, pairwise win rates and per-dataset scores. The
-tables of the plots (``plots/*leaderboard.py``, ``plots/head_to_head.py``,
-``plots/dataset_scores.py``) show it, and the leaderboard page
-(``html/leaderboard.mako.html``) is rendered from these tables only.
+Per task of ``TASKS``, and overall, a "board" holds the score of each solver
+on each dataset. The tables of the plots (``plots/leaderboard.py``,
+``plots/head_to_head.py``, ``plots/dataset_scores.py``) rank the solvers on
+it, and the leaderboard page (``html/leaderboard.mako.html``) is rendered from
+these tables only.
 """
+
+import functools
 
 import numpy as np
 import pandas as pd
 
-from benchmark_utils.elo import _elo_table, _find_baseline
+from benchmark_utils.elo import _find_baseline
 from benchmark_utils.metrics import is_higher_better
 
 
@@ -58,51 +60,42 @@ TASKS = {
 }
 
 
+def _per_frame(func):
+    """Cache ``func(df, *args)`` for the last ``df`` it was called with.
+
+    benchopt hands the same results to every plot, and each of them asks for
+    the same boards. The cache is keyed on the identity of ``df``: do not
+    modify ``df`` nor the returned values in place.
+    """
+    last = [None, {}]
+
+    @functools.wraps(func)
+    def cached(df, *args):
+        if last[0] is not df:
+            last[:] = [df, {}]
+        if args not in last[1]:
+            last[1][args] = func(df, *args)
+        return last[1][args]
+
+    return cached
+
+
+@_per_frame
 def pivot(df, col):
-    """Solvers × datasets mean of ``col`` over the repetitions."""
+    """Solvers × datasets mean of ``col`` over the repetitions.
+
+    Without the datasets, and the solvers, that never report ``col``.
+    """
     return df.pivot_table(
         index="solver_name", columns="dataset_name", values=col, aggfunc="mean"
     )
-
-
-def elo_scores(df, col):
-    """Solvers × datasets ``col``, lower is better, or None without enough data."""
-    if col not in df.columns:
-        return None
-    scores = pivot(df, col)
-
-    # For higher-is-better metrics, negate so that _pairwise_wins
-    # (which treats lower as better) computes wins correctly.
-    if is_higher_better(col):
-        scores = -scores
-
-    # Strict clean: drop datasets where any solver is NaN (Elo needs
-    # complete games), then drop all-tied datasets (variance == 0).
-    scores = scores.loc[:, scores.notna().all(axis=0)]
-    if scores.shape[1] > 0:
-        scores = scores.loc[:, scores.var(axis=0, skipna=False) > 0]
-    if scores.shape[0] < 2 or scores.shape[1] < 2:
-        return None
-
-    return scores
-
-
-def _num(x, digits=4):
-    return None if pd.isna(x) or np.isinf(x) else round(float(x), digits)
-
-
-def _aggregate(values, baseline):
-    """Mean over the datasets, or geometric mean of the ratio to ``baseline``."""
-    if baseline is None:
-        return values.mean(axis=1)
-    ratio = values / values.loc[baseline]
-    return np.exp(np.log(ratio.where(ratio > 0)).mean(axis=1))
 
 
 def arrow(col):
     return "↑" if is_higher_better(col) else "↓"
 
 
+@_per_frame
 def _task_scores(df, key):
     """``(scores, metric_of, columns)`` of the task ``key``, None without data.
 
@@ -111,24 +104,44 @@ def _task_scores(df, key):
         solver that failed on a dataset gets the worst score there: -inf if
         higher is better, +inf otherwise (exported as None, "failed").
     metric_of : dict
-        ``{dataset: (results column, label)}`` of the metric of each dataset.
-    columns : list of (label, results column, datasets, relative)
-        Metric columns of the leaderboard, each aggregated over ``datasets``.
+        ``{dataset: (results column, label)}`` of the metric of each dataset:
+        the first metric of the task that the dataset reports.
+    columns : list of (label, results column, datasets, baseline)
+        Metric columns of the leaderboard, each aggregated over the
+        ``datasets`` reporting it, relative to the solver ``baseline`` if it
+        is not None.
     """
     _, metrics, relative = TASKS[key]
-    primary, primary_label = metrics[0]
-    if primary not in df or df[primary].isna().all():
+    pivots = {col: pivot(df, col) for col, _ in metrics if col in df}
+    pivots = {col: p for col, p in pivots.items() if p.size}
+    metric_of = {}
+    for col, label in metrics:
+        for dataset in pivots.get(col, ()):
+            # Per dataset, the raw metric is shown: drop the "r" of "relative".
+            metric_of.setdefault(dataset, (col, label[1:] if relative else label))
+    if not metric_of:
         return None
-    scores = pivot(df, primary).fillna(-np.inf if is_higher_better(primary) else np.inf)
-    # Per dataset, the raw metric is shown: drop the "r" of "relative".
-    raw_label = primary_label[1:] if relative else primary_label
-    metric_of = {d: (primary, raw_label) for d in scores.columns}
-    columns = [
-        (lab, col, list(scores.columns), relative) for col, lab in metrics if col in df
-    ]
+    scores = pd.DataFrame(
+        {d: pivots[col][d] for d, (col, _) in sorted(metric_of.items())}
+    ).rename_axis(index="solver_name", columns="dataset_name")
+    scores = scores.fillna(
+        {d: -np.inf if is_higher_better(metric_of[d][0]) else np.inf for d in scores}
+    )
+    # The baseline of the relative metrics is looked for among all the solvers
+    # of the task, so that a metric means the same on every board.
+    baseline = _find_baseline(list(scores.index)) if relative else None
+    columns = []
+    for col, label in metrics:
+        if col not in pivots:
+            continue
+        ref = baseline if baseline in pivots[col].index else None
+        # Without a baseline, the metric is the plain mean: no "r".
+        label = label[1:] if relative and ref is None else label
+        columns.append((label, col, list(pivots[col].columns), ref))
     return scores, metric_of, columns
 
 
+@_per_frame
 def board_scores(df, key):
     """``(scores, metric_of, columns)`` of a board, None without enough data.
 
@@ -161,6 +174,14 @@ def board_keys(df):
     return [k for k in ["overall", *TASKS] if board_scores(df, k) is not None]
 
 
+def board_options(df):
+    """``board_keys`` as the values of a plot option, which cannot be empty.
+
+    Without any board, the plots show the empty overall one.
+    """
+    return board_keys(df) or ["overall"]
+
+
 def _loss(scores, metric_of):
     """``scores`` with lower is better everywhere."""
     higher = [is_higher_better(metric_of[d][0]) for d in scores.columns]
@@ -175,59 +196,3 @@ def win_rates(scores, metric_of):
         index=scores.index,
         columns=scores.index,
     )
-
-
-def leaderboard_columns(df, key):
-    """Header of ``leaderboard_rows``."""
-    board = board_scores(df, key)
-    metrics = [] if board is None else board[2]
-    return [
-        "Rank", "Model", "Elo ↑", "Elo CI low", "Elo CI high", "Win rate ↑",
-        "Avg. rank ↓", *[f"{lab} {arrow(col)}" for lab, col, _, _ in metrics],
-        "Runtime (s) ↓",
-    ]
-
-
-def leaderboard_rows(df, key):
-    """Rows of the leaderboard of a board, sorted by Elo, [] without data.
-
-    Rank | Model | Elo, 95% CI | win rate | average rank over the datasets |
-    metrics | median runtime. The metrics are the mean over the datasets, or
-    the geometric mean relative to the baseline for relative tasks. The name of
-    the baseline, which sits at Elo 1000, is in italics.
-    """
-    board = board_scores(df, key)
-    if board is None:
-        return []
-    scores, metric_of, columns = board
-    loss = _loss(scores, metric_of)
-    table, _ = _elo_table(loss)
-    table = table.set_index("name")
-    wins = win_rates(scores, metric_of)
-    ranks = loss.rank(axis=0).mean(axis=1)
-    baseline = _find_baseline(list(scores.index))
-    run = df[df["dataset_name"].isin(scores.columns)]
-    predict = run.get("objective_predict_time", 0)
-    time = (run["time"] + pd.Series(predict, index=run.index).fillna(0)).groupby(
-        run["solver_name"]
-    ).median()
-    metrics = [
-        _aggregate(
-            pivot(df, col).reindex(index=scores.index, columns=datasets),
-            baseline if relative else None,
-        )
-        for _, col, datasets, relative in columns
-    ]
-    n = len(scores)
-    return [
-        [
-            rank,
-            f"*{s}*" if s == baseline else s,
-            *[_num(table.loc[s, c], 1) for c in ("elo", "ci_low", "ci_high")],
-            _num(wins.loc[s].sum() / (n - 1)),
-            _num(ranks[s], 2),
-            *[_num(m[s]) for m in metrics],
-            _num(time.get(s)),
-        ]
-        for rank, s in enumerate(table.index, start=1)
-    ]

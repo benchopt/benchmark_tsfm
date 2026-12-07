@@ -1,5 +1,5 @@
 <%
-    # The tables of the benchmark's plots, see plots/*leaderboard.py,
+    # The tables of the benchmark's plots, see plots/leaderboard.py,
     # plots/head_to_head.py and plots/dataset_scores.py. Escape "<" so that no
     # name can close the script tag holding them.
     plots = result['json_plots'].replace("<", "\\u003c")
@@ -271,6 +271,10 @@ document.documentElement.style.colorScheme = schemes[theme];
         <dd>The 95% intervals come from 200 bootstrap resamples of the
           datasets. When the intervals of two models overlap, their order is
           not settled.</dd>
+        <dt>Metrics *</dt>
+        <dd>A metric is averaged over the datasets. With a star, the model
+          failed on some of them: there, it is given the worst score of the
+          other models.</dd>
         <dt>Overall</dt>
         <dd>The overall board mixes the tasks, judging each dataset with the
           metric of its task, and only ranks the models that ran every
@@ -287,34 +291,37 @@ document.documentElement.style.colorScheme = schemes[theme];
 const plots = ${plots};
 <%text>
 // ---- Boards, read back from the plot tables ------------------------------
-// [key, label, leaderboard plot] of each board, overall first.
-const BOARDS = [
-  ['overall', 'Overall', 'general_leaderboard'],
-  ['forecasting', 'Forecasting', 'forecasting_leaderboard'],
-  ['classification', 'Classification', 'classification_leaderboard'],
-  ['anomaly_detection', 'Anomaly detection', 'anomaly_detection_leaderboard'],
-];
 // A cell naming a model is {value, description}, for its hover.
 const text = c => (c !== null && typeof c === 'object' ? c.value : c);
+// Columns of the leaderboard that are not a metric, see leaderboard_columns.
+const FIXED = ['Model', 'Elo ↑', 'Elo CI low', 'Elo CI high', 'Win rate ↑',
+  'Avg. rank ↓', 'Runtime (s) ↓', 'Rank'];
 
-function readBoard([key, label, plot]) {
-  // Plots are keyed by name, then by name and option values.
-  const lead = plots[plot]?.[plot], h2h = plots.head_to_head?.['head_to_head_' + key];
+// Plots are keyed by name, then by name and option values: here, the board.
+function readBoard(key) {
+  const lead = plots.leaderboard['leaderboard_' + key];
+  const h2h = plots.head_to_head?.['head_to_head_' + key];
   const perDataset = plots.scores_per_dataset?.['scores_per_dataset_' + key];
-  if (!lead || !lead.data.length || !h2h || !perDataset) return null;
+  if (!lead.data.length || !h2h || !perDataset) return null;
+  // "anomaly_detection" reads "Anomaly detection".
+  const label = key[0].toUpperCase() + key.slice(1).replaceAll('_', ' ');
 
-  // Leaderboard: Rank | Model | Elo | CI low | CI high | Win rate | Avg. rank
-  // | metrics | Runtime, the baseline in italics.
-  const columns = lead.columns.slice(7, -1).map(c => ({
-    label: c.slice(0, -2), higher: c.endsWith('↑'),
+  // Leaderboard: the columns are found by their header, the others are the
+  // metrics. The Elo anchor is in italics.
+  const [iName, iElo, iLo, iHi, iWin, iRank, iTime] = FIXED.map(c => lead.columns.indexOf(c));
+  const iMetrics = lead.columns.map((_, i) => i).filter(i => !FIXED.includes(lead.columns[i]));
+  const columns = iMetrics.map(i => ({
+    label: lead.columns[i].slice(0, -2), higher: lead.columns[i].endsWith('↑'),
   }));
   let anchor = null;
   const models = lead.data.map(r => {
-    let name = text(r[1]);
+    let name = text(r[iName]);
     if (/^\*.*\*$/.test(name)) anchor = name = name.slice(1, -1);
     return {
-      name, elo: r[2], lo: r[3], hi: r[4], win: r[5], rank: r[6],
-      metrics: r.slice(7, -1), time: r[r.length - 1],
+      name, elo: r[iElo], lo: r[iLo], hi: r[iHi], win: r[iWin], rank: r[iRank],
+      // "0.42*": a failed run counted as the worst score of its dataset.
+      metrics: iMetrics.map(i => (typeof r[i] === 'string' ? parseFloat(r[i]) : r[i])),
+      starred: iMetrics.map(i => typeof r[i] === 'string'), time: r[iTime],
     };
   });
 
@@ -333,23 +340,25 @@ function readBoard([key, label, plot]) {
     m.wins = models.map(o => row[opponents.indexOf(o.name)]);
   }
   // Rank on each dataset, 1 is best: ties share their mean rank, a failed run
-  // is last.
+  // is last. Every model that nobody beats has the best score, ties included.
   const good = (m, j) => (m.scores[j] === null ? -Infinity
     : datasets[j].higher ? m.scores[j] : -m.scores[j]);
   for (const m of models) {
-    m.ranks = datasets.map((_, j) => 1
-      + models.filter(o => good(o, j) > good(m, j)).length
+    const beaten = datasets.map((_, j) => models.filter(o => good(o, j) > good(m, j)).length);
+    m.ranks = beaten.map((n, j) => 1 + n
       + models.filter(o => o !== m && good(o, j) === good(m, j)).length / 2);
+    m.best = beaten.map((n, j) => n === 0 && m.scores[j] !== null);
   }
   return { key, label, anchor, columns, datasets, models };
 }
 
-const boards = BOARDS.map(readBoard).filter(b => b !== null);
+// A board per value of the "task" option of the leaderboard plot, overall first.
+const boards = Object.keys(plots.leaderboard || {})
+  .map(k => readBoard(k.slice('leaderboard_'.length))).filter(b => b !== null);
 const leaderboard = {
   boards,
   n_models: new Set(boards.flatMap(b => b.models.map(m => m.name))).size,
   n_datasets: new Set(boards.flatMap(b => b.datasets.map(d => d.name))).size,
-  updated: null,
 };
 
 const byId = id => document.getElementById(id);
@@ -413,7 +422,7 @@ function boardColumns() {
       title: 'Mean rank over the datasets, 1 is best' },
     ...board.columns.map((c, i) => ({
       id: 'm' + i, label: c.label + arrow(c.higher), get: m => m.metrics[i],
-      higher: c.higher, fmt: v => v.toFixed(3),
+      higher: c.higher, fmt: (v, m) => v.toFixed(3) + (m.starred[i] ? '*' : ''),
     })),
     { id: 'time', label: 'Runtime', get: m => m.time, higher: false, fmt: fmtTime,
       title: 'Median runtime of a run' },
@@ -462,7 +471,7 @@ function renderBoard() {
     const row = el('tr', {},
       el('td', { class: 'pos' }, String(models.indexOf(m) + 1)),
       el('td', { class: 'name' }, m.name,
-        m.name === board.anchor && el('span', { class: 'tag' }, 'baseline')));
+        m.name === board.anchor && el('span', { class: 'tag' }, 'Elo anchor')));
     cols.forEach((c, i) => {
       const v = c.get(m);
       if (c.id === 'elo') {
@@ -475,7 +484,7 @@ function renderBoard() {
               el('i', { class: 'dot', style: at(v) }))));
       } else {
         row.append(el('td', { class: v !== null && v === best[i] && 'best' },
-          v === null ? '–' : c.fmt(v)));
+          v === null ? '–' : c.fmt(v, m)));
       }
     });
     return row;
@@ -628,7 +637,7 @@ function renderScores() {
     el('small', {}, d.metric + arrow(d.higher)))));
   const rows = board.models.map(m => el('tr', {},
     m.scores.map((v, j) => el('td', {
-      class: m.ranks[j] === 1 && 'best',
+      class: m.best[j] && 'best',
       style: 'background: color-mix(in oklab, var(--accent) '
         + Math.round(((n - m.ranks[j]) / (n - 1)) * 30) + '%, transparent)',
       title: m.name + ': rank ' + m.ranks[j] + ' of ' + n,
@@ -656,10 +665,9 @@ function select(key) {
   renderBoard(); renderMatrix(); renderPareto(); renderScores();
 }
 
-const stats = [['', leaderboard.n_models, ' models'], ['', leaderboard.n_datasets, ' datasets'],
-  ['', leaderboard.boards.filter(b => b.key !== 'overall').length, ' tasks'], ['last run ', leaderboard.updated, '']];
-byId('stats').append(...stats.filter(s => s[1] !== null).map(([before, value, after]) =>
-  el('span', {}, before, el('b', {}, String(value)), after)));
+const stats = [[leaderboard.n_models, ' models'], [leaderboard.n_datasets, ' datasets'],
+  [leaderboard.boards.filter(b => b.key !== 'overall').length, ' tasks']];
+byId('stats').append(...stats.map(([value, unit]) => el('span', {}, el('b', {}, String(value)), unit)));
 
 if (leaderboard.boards.length) {
   byId('tabs').append(...leaderboard.boards.map(b => el('button', {
