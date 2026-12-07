@@ -3,8 +3,8 @@
 EEG datasets return windows in µV, filtered but not standardized, with the
 electrode names (``ch_names``) and the sampling frequency (``sfreq``). Each
 solver normalizes the windows as its model was pretrained. Other series reach
-the EEG models as stand-in electrodes, interpolated to ``STAND_IN_LENGTH``
-samples read at the model rate.
+the EEG models as stand-in electrodes, one sample per time step, read at the
+model rate.
 """
 
 from math import gcd
@@ -17,7 +17,7 @@ STAND_IN_CHANNELS = [
     "Fp1", "Fp2", "F7", "F3", "Fz", "F4", "F8", "T7", "C3", "Cz",
     "C4", "T8", "P7", "P3", "Pz", "P4", "P8", "O1", "O2",
 ]  # fmt: skip
-STAND_IN_LENGTH = 600  # a multiple of CBraMod's 200-sample patch
+STAND_IN_STEP = 200  # stand-in lengths are multiples of CBraMod's patch
 
 
 def resample(x: np.ndarray, sfreq: float, target_sfreq: float) -> np.ndarray:
@@ -46,12 +46,14 @@ def to_model_rate(x: np.ndarray, meta: dict, sfreq: float) -> np.ndarray:
     """Windows ``(..., T)`` at the model rate ``sfreq``.
 
     EEG windows are resampled from ``meta["sfreq"]``. Other series have no
-    rate, so they are interpolated to ``STAND_IN_LENGTH`` samples.
+    rate: they keep their length, stretched up to a multiple of
+    ``STAND_IN_STEP`` samples.
     """
     if "sfreq" in meta:  # EEG windows come with their rate and electrodes
         return resample(x, meta["sfreq"], sfreq)
+    length = -(-x.shape[-1] // STAND_IN_STEP) * STAND_IN_STEP
     grid = np.linspace(0, 1, x.shape[-1])
-    return interp1d(grid, x, axis=-1)(np.linspace(0, 1, STAND_IN_LENGTH))
+    return interp1d(grid, x, axis=-1)(np.linspace(0, 1, length))
 
 
 def channel_names(meta: dict, n_chans: int) -> list[str]:
