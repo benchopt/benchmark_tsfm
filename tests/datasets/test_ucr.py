@@ -4,7 +4,10 @@ import inspect
 from pathlib import Path
 
 import numpy as np
+import pytest
 from benchopt.benchmark import Benchmark
+
+pytest.importorskip("tslearn")
 
 BENCHMARK_DIR = Path(__file__).parents[2]
 Dataset, = Benchmark(BENCHMARK_DIR).check_dataset_patterns(
