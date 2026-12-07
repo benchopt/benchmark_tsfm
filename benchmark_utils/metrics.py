@@ -18,6 +18,7 @@ import warnings
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
+from typing import Any
 
 import numpy as np
 from sklearn.metrics import (
@@ -30,6 +31,11 @@ from sklearn.metrics import (
 
 from benchmark_utils.outputs import ForecastOutput
 from benchmark_utils.eval_protocols import PROTOCOLS, QUANTILE_LEVELS, Protocol
+from benchmark_utils.windowing import windows_by_distance_to_end
+
+# sklearn accepts int (0/1) for zero_division at runtime, but its stub only
+# types the str sentinel "warn"; typing the value as Any keeps pyright happy.
+_ZERO_DIV: Any = 0
 
 # ---------------------------------------------------------------------------
 # Forecasting — internal helpers
@@ -84,32 +90,51 @@ def _seasonal_naive_scale(y_train: Iterable[np.ndarray], seasonality: int) -> fl
 
 
 def _seasonal_naive_scales_per_window(
-    histories: Iterable[np.ndarray],
+    series_list: Iterable[np.ndarray],
     cutoff_indexes: Iterable[Sequence[int]],
     seasonality: int,
     nan_masks: Sequence[np.ndarray | None] | None = None,
+    lag1_fallback: bool = True,
 ) -> np.ndarray:
     """Seasonal-naive scale per window and channel, following
     ``gluonts.ev.ts_stats.seasonal_error`` on the context available at
-    each cutoff (with its fall-back to seasonality 1 when the context
-    is shorter than the season). ``nan_masks``, when given, holds the
-    NaN locations of the original (pre-imputation) targets: diffs
-    touching an imputed point are excluded. Returns an (M, C) array in
-    the flattened series-major / cutoff-minor window order.
+    each cutoff. Diffs touching an imputed point are excluded.
+
+    Parameters
+    ----------
+    series_list : list of np.ndarray (T_i, C)
+        The full series, time first.
+    cutoff_indexes : list of list of int
+        For each series, the timesteps at which a window starts.
+    seasonality : int
+    nan_masks : list of np.ndarray (T_i, C) of bool, or None
+        NaN locations of the targets before imputation.
+    lag1_fallback : bool
+        With a context not longer than the season, fall back to
+        seasonality 1 as gluonts. Otherwise the scale is NaN, as fev.
+
+    Returns
+    -------
+    np.ndarray (M, C)
+        One scale per window, flattened series-major then cutoff-minor.
     """
     scales = []
     if nan_masks is None:
-        nan_masks = [None] * len(histories)
-    for series, cutoffs, nan_mask in zip(histories, cutoff_indexes, nan_masks):
+        nan_masks = [None] * len(series_list)
+    for series, cutoffs, nan_mask in zip(series_list, cutoff_indexes, nan_masks):
         series = np.asarray(series)
         for cutoff in cutoffs:
             ctx = series[:cutoff]
-            s = seasonality if seasonality < ctx.shape[0] else 1
+            s = seasonality
+            if seasonality >= ctx.shape[0]:
+                if not lag1_fallback:
+                    scales.append(np.full(series.shape[1], np.nan))
+                    continue
+                s = 1
             diff = np.abs(ctx[s:] - ctx[:-s])
             if nan_mask is not None:
                 nm = nan_mask[:cutoff]
-                valid = ~(nm[s:] | nm[:-s])
-                diff = np.where(valid[:, None], diff, np.nan)
+                diff = np.where(nm[s:] | nm[:-s], np.nan, diff)
                 # a channel with no valid diff gets a NaN scale, which
                 # drops its scaled errors downstream
                 with warnings.catch_warnings():
@@ -178,7 +203,7 @@ def mase(
     forecast: ForecastOutput,
     y_train: Iterable[np.ndarray] | None = None,
     seasonality: int = 1,
-    histories: Iterable[np.ndarray] | None = None,
+    series_list: Iterable[np.ndarray] | None = None,
     cutoff_indexes: Iterable[Sequence[int]] | None = None,
     nan_masks: Sequence[np.ndarray | None] | None = None,
     valid_mask: np.ndarray | None = None,
@@ -190,7 +215,7 @@ def mase(
     The scale of each window is the seasonal-naive MAE of the context
     seen at its cutoff, and the score is the mean of the per-point
     scaled errors (not the ratio of two aggregated means). Requires
-    ``histories`` and ``cutoff_indexes``; without them, falls back to a
+    ``series_list`` and ``cutoff_indexes``; without them, falls back to a
     single scale computed on ``y_train``.
 
     ``nan_masks`` holds the NaN locations of the original
@@ -199,9 +224,9 @@ def mase(
     imputed targets themselves.
     """
     err = _abs_error(y_true, _point_from_forecast(forecast))
-    if histories is not None and cutoff_indexes is not None:
+    if series_list is not None and cutoff_indexes is not None:
         scales = _seasonal_naive_scales_per_window(
-            histories, cutoff_indexes, seasonality, nan_masks
+            series_list, cutoff_indexes, seasonality, nan_masks
         )
         scaled = err / scales[:, None, :]
         if valid_mask is None:
@@ -226,19 +251,16 @@ def windows_valid_mask(
     target_shape: tuple[int, ...],
 ) -> np.ndarray:
     """Validity mask of the (M, H, C) target array: False on the points
-    that were imputed in the original targets. Takes the per-series NaN
-    masks and the jagged cutoffs, in the flattened series-major /
-    cutoff-minor window order; the per-step validity broadcasts over
-    channels."""
-    valid = np.ones(target_shape[:2], dtype=bool)
+    that were imputed in the original targets. Takes the per-series
+    (T, C) NaN masks and the jagged cutoffs, in the flattened
+    series-major / cutoff-minor window order."""
+    valid = np.ones(target_shape, dtype=bool)
     i = 0
     for nan_mask, cutoffs in zip(nan_masks, cutoff_indexes):
         for cutoff in cutoffs:
             valid[i] = ~nan_mask[cutoff : cutoff + target_shape[1]]
             i += 1
-    mask = np.empty(target_shape, dtype=bool)
-    mask[:] = valid[:, :, None]
-    return mask
+    return valid
 
 
 def smape(
@@ -330,6 +352,92 @@ def wql(
     per_level = _pinball_per_level(y_true, forecast, valid_mask)
     per_level_sum = per_level * n_elem
     return float(2.0 * per_level_sum.sum() / (len(levels) * denom))
+
+
+def fev_mase(
+    y_true: np.ndarray,
+    forecast: ForecastOutput,
+    seasonality: int = 1,
+    series_list: Sequence[np.ndarray] | None = None,
+    cutoff_indexes: Sequence[Sequence[int]] | None = None,
+    nan_masks: Sequence[np.ndarray] | None = None,
+    valid_mask: np.ndarray | None = None,
+    **_,
+) -> float:
+    """MASE aggregated as fev-bench: mean per window and channel, then over
+    channels and windows. Contexts not longer than the season are left out.
+    """
+    scales = _seasonal_naive_scales_per_window(
+        series_list, cutoff_indexes, seasonality, nan_masks, lag1_fallback=False
+    )
+    err = np.abs(y_true - _point_from_forecast(forecast)) / scales[:, None, :]
+    if valid_mask is not None:
+        err = np.where(valid_mask, err, np.nan)
+    # NaN skipped within a window (fev's ``_safemean``), not across channels.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        per_window = [
+            np.mean(np.nanmean(err[w], axis=(0, 1)))
+            for w in windows_by_distance_to_end(series_list, cutoff_indexes)
+        ]
+    return float(np.mean(per_window))
+
+
+def fev_sql(
+    y_true: np.ndarray,
+    forecast: ForecastOutput,
+    seasonality: int = 1,
+    series_list: Sequence[np.ndarray] | None = None,
+    cutoff_indexes: Sequence[Sequence[int]] | None = None,
+    nan_masks: Sequence[np.ndarray] | None = None,
+    valid_mask: np.ndarray | None = None,
+    **_,
+) -> float:
+    """Scaled Quantile Loss: quantile loss over the seasonal-naive scale,
+    averaged over levels and aggregated as :func:`fev_mase`.
+
+    A median-only forecast scores as its copy on symmetric levels, where
+    ``|1{y <= q} - level|`` averages to 0.5.
+    """
+    scales = _seasonal_naive_scales_per_window(
+        series_list, cutoff_indexes, seasonality, nan_masks, lag1_fallback=False
+    )
+    q, levels = _stacked(forecast)
+    y = y_true if valid_mask is None else np.where(valid_mask, y_true, np.nan)
+    ql = 2 * np.abs((y[..., None] - q) * ((y[..., None] <= q) - levels))
+    sql = ql / scales[:, None, :, None]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        per_window = [
+            np.mean(np.nanmean(sql[w], axis=(0, 1, 3)))
+            for w in windows_by_distance_to_end(series_list, cutoff_indexes)
+        ]
+    return float(np.mean(per_window))
+
+
+def fev_wql(
+    y_true: np.ndarray,
+    forecast: ForecastOutput,
+    series_list: Sequence[np.ndarray] | None = None,
+    cutoff_indexes: Sequence[Sequence[int]] | None = None,
+    valid_mask: np.ndarray | None = None,
+    **_,
+) -> float:
+    """WQL aggregated as :func:`fev_mase`, with ``mean|y|`` floored at 1
+    (fev-bench's ``epsilon``)."""
+    q, levels = _stacked(forecast)
+    y = y_true if valid_mask is None else np.where(valid_mask, y_true, np.nan)
+    ql = 2 * np.abs((y[..., None] - q) * ((y[..., None] <= q) - levels))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        per_window = [
+            np.mean(
+                np.nanmean(ql[w], axis=(0, 1, 3))
+                / np.maximum(np.nanmean(np.abs(y[w]), axis=(0, 1)), 1.0)
+            )
+            for w in windows_by_distance_to_end(series_list, cutoff_indexes)
+        ]
+    return float(np.mean(per_window))
 
 
 def mcis(
@@ -714,7 +822,7 @@ def balanced_accuracy(y_true, y_pred):
 
 
 def f1_weighted(y_true, y_pred):
-    return float(f1_score(y_true, y_pred, average="weighted", zero_division=0))
+    return float(f1_score(y_true, y_pred, average="weighted", zero_division=_ZERO_DIV))
 
 
 # ---------------------------------------------------------------------------
@@ -768,14 +876,14 @@ def f1_pa(y_true, y_score, threshold=None):
         for thr in thresholds:
             y_pred = (y_score_cat >= thr).astype(int)
             y_pred_pa = _point_adjust(y_true_cat, y_pred)
-            f = float(f1_score(y_true_cat, y_pred_pa, zero_division=0))
+            f = float(f1_score(y_true_cat, y_pred_pa, zero_division=_ZERO_DIV))
             if f > best_f1:
                 best_f1 = f
         return best_f1
 
     y_pred = (y_score_cat >= threshold).astype(int)
     y_pred_pa = _point_adjust(y_true_cat, y_pred)
-    return float(f1_score(y_true_cat, y_pred_pa, zero_division=0))
+    return float(f1_score(y_true_cat, y_pred_pa, zero_division=_ZERO_DIV))
 
 
 def _point_adjust(y_true, y_pred):
@@ -1055,6 +1163,9 @@ FORECASTING_METRICS = {
     "mcis": mcis,
     "pinball": pinball,
     "skill_score_ratio": skill_score_ratio,
+    "fev_sql": fev_sql,
+    "fev_mase": fev_mase,
+    "fev_wql": fev_wql,
 }
 
 CLASSIFICATION_METRICS = {
@@ -1077,11 +1188,11 @@ EVENT_METRICS = {
 
 ALL_METRICS = {
     **FORECASTING_METRICS,
-    **PROTOCOL_METRICS,
     **CLASSIFICATION_METRICS,
     **AD_METRICS,
+    **EVENT_METRICS,
+    **PROTOCOL_METRICS,
 }
-
 
 # ---------------------------------------------------------------------------
 # Direction: which metrics are better when larger
@@ -1099,7 +1210,10 @@ HIGHER_IS_BETTER = frozenset(
         "f1_weighted",  # classification
         "auc_roc",
         "auc_pr",
-        "f1_pa",  # anomaly detection
+        "f1_pa",
+        "vus_roc",
+        "vus_pr",  # anomaly detection
+        "map_iou",  # event detection
     }
 )
 

@@ -48,6 +48,9 @@ is a fitted :class:`~benchmark_utils.adapters.base.BaseTSFMAdapter`.
 See that module for per-task predict signatures.
 """
 
+import time
+from typing import Any
+
 import numpy as np
 from benchopt import BaseObjective
 
@@ -66,7 +69,7 @@ class Objective(BaseObjective):
 
     # Shared requirements across ALL solvers — solvers declare model-specific
     # extras in their own ``requirements`` list.
-    requirements = ["scikit-learn", "aeon"]
+    requirements = ["pip::scikit-learn>=1.8", "pip::bencheval==0.1.0"]
 
     sampling_strategy = "run_once"
 
@@ -79,6 +82,7 @@ class Objective(BaseObjective):
                 "yahoo",
                 "mitdb",
                 "dummy-classification",
+                "dummy-eeg",
             ],
             "debug": True,
         }
@@ -129,17 +133,22 @@ class Objective(BaseObjective):
     # ------------------------------------------------------------------
 
     def evaluate_result(self, model):
+        # The adapter predicts here, so the inference cost is timed here. The
+        # forecasting leakage probe is left out of it.
+        start = time.perf_counter()
         match self.task:
             case "forecasting":
-                return self._eval_forecasting(model)
+                result = self._eval_forecasting(model)
             case "classification":
-                return self._eval_classification(model)
+                result = self._eval_classification(model)
             case "anomaly_detection":
-                return self._eval_anomaly_detection(model)
+                result = self._eval_anomaly_detection(model)
             case "event_detection":
-                return self._eval_event_detection(model)
+                result = self._eval_event_detection(model)
             case _:
                 raise ValueError(f"Unknown task: {self.task!r}")
+        result.setdefault("predict_time", time.perf_counter() - start)
+        return result
 
     # --- forecasting ---------------------------------------------------
 
@@ -147,6 +156,9 @@ class Objective(BaseObjective):
         from benchmark_utils.inputs import ForecastInput
         from benchmark_utils.leakage import detect_forecast_leakage
 
+        # cutoff_indexes is Optional on the objective but always set for
+        # forecasting datasets.
+        assert self.cutoff_indexes is not None
         forecast_input = ForecastInput(
             x=self.X_test,
             cutoff_indexes=self.cutoff_indexes,
@@ -158,14 +170,18 @@ class Objective(BaseObjective):
         # any sensitivity to the future means the reported metrics would be
         # invalid, so we surface ``leakage=1`` and set every metric to +inf
         # (the worst value, since benchopt minimises).
-        report = detect_forecast_leakage(model, forecast_input)
+        start = time.perf_counter()
+        output = model.predict(forecast_input)
+        predict_time = time.perf_counter() - start
+        report = detect_forecast_leakage(model, forecast_input, baseline=output)
         if report.leaked:
             return {name: float("inf") for name in self.metrics} | {
                 "value": float("inf"),
                 "leakage": 1.0,
+                "predict_time": predict_time,
             }
 
-        forecast = model.predict(forecast_input).flatten()  # (M, H, C, Q)
+        forecast = output.flatten()  # (M, H, C, Q)
 
         # Concatenate per-series targets into a single (M, H, C) array, in the
         # same order the flattened forecast iterates (series-major, cutoff-minor).
@@ -203,7 +219,7 @@ class Objective(BaseObjective):
             y_train=self.X_train,
             seasonality=self.meta.get("seasonality", 1),
             alpha=self.meta.get("mcis_alpha", 0.05),
-            histories=self.X_test,
+            series_list=self.X_test,
             cutoff_indexes=self.cutoff_indexes,
             nan_masks=nan_masks,
             valid_mask=valid_mask,
@@ -214,6 +230,7 @@ class Objective(BaseObjective):
             name: ALL_METRICS[name](y_true, forecast, **kwargs) for name in self.metrics
         }
         result["leakage"] = 0.0
+        result["predict_time"] = predict_time
         # benchopt's stopping criterion monitors a single 'value' key; expose
         # the primary requested metric under that name (mirrors the leakage
         # path above, which sets value=inf as the worst possible score).
@@ -267,7 +284,7 @@ class Objective(BaseObjective):
                 self._task = task
                 self._meta = meta
 
-            def predict(self, x):
+            def predict(self, x: Any):  # union not narrowable by self._task
                 if self._task == "forecasting":
                     H = self._meta.get("prediction_length", 1)
                     qs = []

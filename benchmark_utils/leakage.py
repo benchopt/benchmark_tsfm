@@ -95,6 +95,7 @@ def detect_forecast_leakage(
     atol: float = 1e-6,
     seed: int = 0,
     max_series: Optional[int] = None,
+    baseline: Optional[ForecastOutput] = None,
 ) -> LeakageReport:
     """Probe a fitted forecasting adapter for target leakage.
 
@@ -120,6 +121,9 @@ def detect_forecast_leakage(
     max_series : int or None
         If given, only the first ``max_series`` series are probed — useful
         for a cheap in-loop check on large test sets.
+    baseline : ForecastOutput or None
+        The adapter's forecast on ``forecast_input``, when already computed.
+        It saves one ``predict`` call.
 
     Returns
     -------
@@ -158,7 +162,8 @@ def detect_forecast_leakage(
             n_series_skipped=skipped,
         )
 
-    baseline = adapter.predict(forecast_input)
+    if baseline is None:
+        baseline = adapter.predict(forecast_input)
     perturbed = adapter.predict(
         ForecastInput(
             x=perturbed_x,
@@ -166,8 +171,8 @@ def detect_forecast_leakage(
             covariates=forecast_input.covariates,
         )
     )
-    _validate_output(baseline)
-    _validate_output(perturbed)
+    baseline = _validate_output(baseline)
+    perturbed = _validate_output(perturbed)
 
     offending: List[int] = []
     max_abs_diff = 0.0
@@ -195,9 +200,10 @@ def detect_forecast_leakage(
     )
 
 
-def _validate_output(output) -> None:
+def _validate_output(output) -> ForecastOutput:
     if not isinstance(output, ForecastOutput):
         raise TypeError(
             "leakage probe expects predict() to return a ForecastOutput, "
             f"got {type(output).__name__}"
         )
+    return output

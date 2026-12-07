@@ -12,14 +12,15 @@ Sorted by Elo descending.
 
 from __future__ import annotations
 
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(__file__))
 import numpy as np
 import pandas as pd
 from benchopt import BasePlot
-from elo import ANCHOR_PREFERENCES, _elo_table, _short, is_higher_better  # noqa: E402
+from benchmark_utils.elo import (
+    _elo_table,
+    _find_baseline,
+    _short,
+)
+from benchmark_utils.metrics import is_higher_better
 
 # Primary metric used for Elo ranking
 _ELO_COL = "objective_wql"
@@ -36,14 +37,6 @@ _METRICS: list[tuple[str, str]] = [
 
 _LOW_COLOUR = "#ca8a04"
 _HIGH_COLOUR = "#16a34a"
-
-
-def _find_baseline(solvers: list[str]) -> str | None:
-    for needle in ANCHOR_PREFERENCES:
-        for s in solvers:
-            if needle in s.lower():
-                return s
-    return None
 
 
 def _elo_cell(elo: float, ci_low: float, ci_high: float) -> str:

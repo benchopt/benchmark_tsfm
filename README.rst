@@ -1,6 +1,6 @@
 Benchmark for Time Series Foundation Models (TSFM)
 ==================================================
-|Build Status| |Python 3.10+|
+|Build Status| |Python 3.12+|
 
 This benchmark evaluates the performance of various time series foundation models (TSFM) on a range of datasets and tasks. It is built using the `benchopt` framework, which provides a standardized way to compare different solvers and algorithms on a common set of problems.
 
@@ -33,7 +33,26 @@ Apart from the problem, options can be passed to ``benchopt run``, to restrict t
 
 Use ``benchopt run -h`` for more details about these options, or visit https://benchopt.github.io/api.html.
 
+Development
+-----------
+
+Dependencies are declared only in the ``requirements`` attribute of the objective, datasets, solvers and plots.
+To run the test suite, install them with ``benchopt install`` (which needs an active conda environment):
+
+.. code-block::
+
+   $ conda create -n tsfm python=3.13 && conda activate tsfm
+   $ pip install --group dev   # benchopt + pytest, requires pip >= 25.1
+   $ benchopt install . -s Chronos2 -s Timestral -s TabICL-v2 -y
+   $ python -m pytest
+
+Type checking is configured in ``pyproject.toml``; run it with:
+
+.. code-block::
+
+   $ pip install pyright && pyright
+
 .. |Build Status| image:: https://github.com/benchopt/benchmark_tsfm/workflows/Tests/badge.svg
    :target: https://github.com/benchopt/benchmark_tsfm/actions
-.. |Python 3.10+| image:: https://img.shields.io/badge/python-3.10%2B-blue
-   :target: https://www.python.org/downloads/release/python-310/
+.. |Python 3.12+| image:: https://img.shields.io/badge/python-3.12%2B-blue
+   :target: https://www.python.org/downloads/release/python-312/
