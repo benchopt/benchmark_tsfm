@@ -43,6 +43,32 @@ DATASETS = {
         revision="3585206f74463e787688a0f4afd12605c9be700c",
         n_classes=4,
     ),
+    # PhysioNet, 4-class motor imagery, 109 subjects.
+    "physionet": dict(
+        revision="3c9cf8b242ca49550a43028bde3c6db3f1353b51",
+        n_classes=4,
+    ),
+    # BCI Competition 2020-3, 5-class imagined speech, 15 subjects.
+    "bcic2020-3": dict(
+        revision="8e2addefed44280be79b0c29bb09cc4c723cf18d",
+        n_classes=5,
+    ),
+    # FACED, 9-class emotion recognition, 123 subjects (class 4 has no window).
+    "faced": dict(
+        revision="18c73355fc71c055e92828384da85bb49bc6e3c0",
+        n_classes=9,
+    ),
+    # ISRUC, 5-class sleep staging, 90 subjects, with the channel names that
+    # Open EEG Bench gives its models.
+    "isruc-sleep": dict(
+        revision="beda68130bc3a84c8e6abf11c527d7c5ff941616",
+        n_classes=5,
+    ),
+    # Mumtaz 2016, major depressive disorder vs healthy, 64 subjects.
+    "mdd_mumtaz2016": dict(
+        revision="53cd9de1af5f09209d8a0f4fe20aa325c6a5fedb",
+        n_classes=2,
+    ),
 }
 
 

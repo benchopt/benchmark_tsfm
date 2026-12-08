@@ -12,17 +12,15 @@ inference profile. Leading missing values are dropped before a channel is
 truncated to context_length; TimesFM pads it and interpolates the remaining
 gaps, and all-missing channels are rejected. Each forecast_batch call sizes
 the model buffer to its longest history, so batch composition can slightly
-affect forecasts. The continuous quantile head supports horizons up to 1024;
-use_continuous_quantile_head=False selects autoregressive quantiles for
-longer horizons. Lookback plus horizon, rounded up to 128, must not exceed
+affect forecasts. The continuous quantile head supports horizons up to 1024.
+Lookback plus horizon, rounded up to 128, must not exceed
 16384: TimesFM raises otherwise.
 
 TimesFM 3.0 runs through upstream's TimesFM3Evaluator with its benchmark
 defaults: flip-symmetric averaging, non-negative clamping of non-negative
 histories and sorted quantiles. Upstream also pads histories, trims leading
-missing values and interpolates the rest. With univariate=False the channels
-of a series are forecast jointly with variate attention, in chunks of at most
-32; univariate=True forecasts each channel independently. Context is limited
+missing values and interpolates the rest. The channels of a series are
+forecast jointly with variate attention, in chunks of at most 32. Context is limited
 to 15360 steps, and single-pass decoding has no fixed horizon limit.
 
 Older checkpoints (TimesFM 1.0 / 2.0) need ``timesfm<2``, which requires
@@ -49,14 +47,11 @@ class Solver(BaseTSFMSolver):
 
     parameters = {
         "version": ["2.5", "3.0"],
-        "revision": [None],
-        "context_length": [15360],
-        "batch_size": [16],
-        "use_continuous_quantile_head": [True],  # TimesFM 2.5 only
-        "univariate": [False],  # TimesFM 3.0 only
     }
 
-    test_config = {"context_length": 64, "batch_size": 1}
+    context_length = 15360
+    batch_size = 16
+    embed_sequences = 512  # channel sequences per embedding forward pass
 
     @property
     def supported_tasks(self):
@@ -64,7 +59,7 @@ class Solver(BaseTSFMSolver):
 
     @property
     def model_id(self):
-        return f"TimesFM-{self.version}@{self.revision}"
+        return f"TimesFM-{self.version}"
 
     @property
     def quantile_levels(self):
@@ -77,7 +72,6 @@ class Solver(BaseTSFMSolver):
                 # TimesFM 2.5 picks cuda:0 or CPU itself.
                 model = TimesFM_2p5_200M_torch.from_pretrained(
                     "google/timesfm-2.5-200m-pytorch",
-                    revision=self.revision,
                     torch_compile=False,
                 )
                 # Inference runs on one device; otherwise TimesFM pads every
@@ -88,7 +82,6 @@ class Solver(BaseTSFMSolver):
                 return TimesFM3Evaluator.from_pretrained(
                     "google/timesfm-3.0-pytorch",
                     device=device,
-                    revision=self.revision,
                     per_core_batch_size=self.batch_size,
                 )
             case _:
@@ -112,7 +105,12 @@ class Solver(BaseTSFMSolver):
             target = rearrange(x[:, -self.context_length :], "b t c -> (b c) t")
             target = target.float()
             captured.clear()
-            with torch.inference_mode():
+            # bfloat16 on GPU: the embeddings feed a linear probe, not a forecast.
+            on_gpu = device.type == "cuda"
+            with (
+                torch.inference_mode(),
+                torch.autocast("cuda", torch.bfloat16, enabled=on_gpu),
+            ):
                 if v3:  # h: (b, v, patches, D)
                     model.decode(target[:, None].to(device), model.output_patch_len)
                     n_context = math.ceil(target.shape[-1] / model.input_patch_len)
@@ -127,7 +125,8 @@ class Solver(BaseTSFMSolver):
             return rearrange(h.float().cpu(), "(b c) t d -> b t (c d)", b=len(x))
 
         try:
-            return embed_in_batches(inputs, embed, self.batch_size)
+            batch_size = max(1, self.embed_sequences // inputs[0].shape[-1])
+            return embed_in_batches(inputs, embed, batch_size)
         finally:
             handle.remove()
 
@@ -168,7 +167,7 @@ class Solver(BaseTSFMSolver):
                 max_horizon=horizon,
                 per_core_batch_size=self.batch_size,
                 normalize_inputs=True,
-                use_continuous_quantile_head=self.use_continuous_quantile_head,
+                use_continuous_quantile_head=True,
                 force_flip_invariance=True,
                 infer_is_positive=True,
                 fix_quantile_crossing=True,
@@ -185,11 +184,11 @@ class Solver(BaseTSFMSolver):
         # Upstream batches only contexts with equal channel counts.
         groups = {}
         for i, ctx in enumerate(contexts):
-            groups.setdefault(0 if self.univariate else len(ctx), []).append(i)
+            groups.setdefault(len(ctx), []).append(i)
         quantiles = [None] * len(contexts)
         for idx in groups.values():
             outputs = self.model.predict_batch(
-                [contexts[i] for i in idx], horizon, univariate=self.univariate
+                [contexts[i] for i in idx], horizon, univariate=False
             )
             for i, out in zip(idx, outputs):
                 quantiles[i] = out.quantiles

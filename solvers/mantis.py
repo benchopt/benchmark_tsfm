@@ -14,10 +14,14 @@ import torch
 from mantis.architecture import MantisV1, MantisV2
 from mantis.trainer import MantisTrainer
 
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import (
+    BaseTSFMSolver,
+    LinearProbeHead,
+    embed_in_batches,
+)
 
 
-class Solver(BaseTSFMSolver):
+class Solver(LinearProbeHead, BaseTSFMSolver):
     """Mantis time series classification solver."""
 
     name = "Mantis"
@@ -31,10 +35,6 @@ class Solver(BaseTSFMSolver):
         "batch_size": [32],
         "interpolate_to": [512],
         "classifier": ["random_forest"],
-        "penalty": ["l2"],
-        "C": [1.0],
-        "alpha": [1.0],
-        "n_estimators": [100],
     }
 
     @property
@@ -69,18 +69,10 @@ class Solver(BaseTSFMSolver):
         return X_in
 
     def embed_batch(self, inputs):
-        # self.model is a MantisTrainer
-        results = []
-        for i in range(0, len(inputs), self.batch_size):
-            batch = inputs[i : i + self.batch_size]
-            X_batch = np.stack(
-                [inp.float().cpu().numpy() for inp in batch]
-            )  # (B, T, C)
-            X_prepared = self._prepare_inputs(X_batch)  # (B, C, T_interp)
+        def embed(x):  # (B, T, C) -> B vectors of D, through the MantisTrainer
+            X_prepared = self._prepare_inputs(x.float().numpy())  # (B, C, T_interp)
             with torch.no_grad():
-                emb = np.asarray(
-                    self.model.transform(X_prepared), dtype=np.float32
-                )  # (B, D)
-            for row in emb:
-                results.append(torch.from_numpy(row))
-        return results
+                emb = self.model.transform(X_prepared)
+            return torch.from_numpy(np.asarray(emb, dtype=np.float32))
+
+        return embed_in_batches(inputs, embed, self.batch_size)
