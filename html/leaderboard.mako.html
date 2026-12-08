@@ -78,8 +78,6 @@ h1 { margin: 0; font-size: 40px; line-height: 1.1; letter-spacing: -.02em; }
 section { margin-top: 48px; min-width: 0; }
 h2 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: -.01em; }
 .sub { margin: 4px 0 16px; max-width: 95ch; font-size: 13.5px; color: var(--ink-2); text-wrap: pretty; }
-.duo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 56px; }
-@media (max-width: 900px) { .duo { grid-template-columns: minmax(0, 1fr); } }
 .scroll { overflow-x: auto; }
 
 /* Tables, ruled like in a paper: heavy rules outside, hairlines inside. */
@@ -228,25 +226,24 @@ document.documentElement.style.colorScheme = schemes[theme];
       <div class="scroll"><table class="board ruled" id="board"></table></div>
     </section>
 
-    <div class="duo">
-      <section>
-        <h2>Head to head</h2>
-        <p class="sub">Share of the datasets on which the row model beats the
-          column model, in %.</p>
-        <div class="scroll"><table class="matrix" id="matrix"></table></div>
-        <div class="scale"><span>always loses</span><i></i><span>always wins</span></div>
-      </section>
-      <section id="pareto-card">
-        <h2>Elo against runtime</h2>
-        <p class="sub">Median runtime of a run, on a log scale. No model on the
-          line is beaten by a faster one.</p>
-        <div class="legend">
-          <span><i class="hit"></i>Best trade-offs</span>
-          <span><i></i>Beaten by a faster model</span>
-        </div>
-        <svg id="pareto" role="img" aria-label="Elo against runtime, per model"></svg>
-      </section>
-    </div>
+    <section id="pareto-card">
+      <h2>Elo against runtime</h2>
+      <p class="sub">Median runtime of a run, on a log scale. No model on the
+        line is beaten by a faster one.</p>
+      <div class="legend">
+        <span><i class="hit"></i>Best trade-offs</span>
+        <span><i></i>Beaten by a faster model</span>
+      </div>
+      <svg id="pareto" role="img" aria-label="Elo against runtime, per model"></svg>
+    </section>
+
+    <section>
+      <h2>Head to head</h2>
+      <p class="sub">Share of the datasets on which the row model beats the
+        column model, in %.</p>
+      <div class="scroll"><table class="matrix" id="matrix"></table></div>
+      <div class="scale"><span>always loses</span><i></i><span>always wins</span></div>
+    </section>
 
     <section>
       <h2>Scores per dataset</h2>
@@ -525,7 +522,7 @@ function renderPareto() {
   byId('pareto-card').hidden = pts.length < 2;
   if (pts.length < 2) return;
 
-  const W = 540, H = 380, L = 46, R = 14, T = 28, B = 42;
+  const W = 1000, H = 400, L = 46, R = 14, T = 28, B = 42;
   const times = pts.map(m => m.time), elos = pts.map(m => m.elo);
   const x0 = Math.log10(Math.min(...times) / 1.3), x1 = Math.log10(Math.max(...times) * 1.3);
   const step = niceStep(Math.max(...elos) - Math.min(...elos) || 100, 5);
