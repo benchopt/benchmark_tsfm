@@ -9,7 +9,9 @@ Each sample is a multivariate series with ``C = 3`` channels: two "targets"
 and one "covariate". The class label is encoded in the *trend* of the second
 target channel — rising, falling, or flat for the three classes — which also
 shifts that channel's mean, so even simple time-pooled features can separate
-the classes. The remaining target and the covariate are pure noise.
+the classes. The remaining target and the covariate are pure noise. The
+series have different lengths, so every solver is tested on variable-length
+inputs.
 """
 
 import numpy as np
@@ -35,7 +37,7 @@ class Dataset(BaseDataset):
     # (target_0 = noise, target_1 = class-encoding trend, covariate = noise).
     n_train = 64
     n_test = 32
-    length = 128
+    lengths = (64, 128, 288)  # cycled over the samples
     n_classes = 3
     _amplitude = 2.0
     _noise = 0.3
@@ -55,11 +57,12 @@ class Dataset(BaseDataset):
             # balanced, deterministic class assignment
             y = np.arange(n) % self.n_classes
             X = []
-            for c in y:
-                ramp = np.linspace(0.0, slopes[c] * self._amplitude, self.length)
-                target_signal = ramp + rng.normal(0, self._noise, self.length)
-                target_noise = rng.normal(0, self._noise, self.length)
-                covariate = rng.normal(0, self._noise, self.length)
+            for i, c in enumerate(y):
+                length = self.lengths[i % len(self.lengths)]
+                ramp = np.linspace(0.0, slopes[c] * self._amplitude, length)
+                target_signal = ramp + rng.normal(0, self._noise, length)
+                target_noise = rng.normal(0, self._noise, length)
+                covariate = rng.normal(0, self._noise, length)
                 # (T, C=3): [target_noise, target_signal (class trend), covariate]
                 series = np.stack(
                     [target_noise, target_signal, covariate], axis=1

@@ -34,8 +34,21 @@ from benchmark_utils.forecasting_constants import (
 SYNTH_TS_START = "2000-01-01"
 
 
-def to_tabular(X):
-    """Flatten a list of ``(T, C)`` samples into an ``(N, T*C)`` matrix."""
+def to_tabular(X, length=None):
+    """Flatten a list of ``(T, C)`` samples into an ``(N, T*C)`` matrix.
+
+    ``length``, when given, aligns the samples on their end: shorter ones are
+    left-padded with NaN, which the tabular models read as missing features.
+    """
+    if length is not None:
+        padded = []
+        for x in X:
+            x = np.asarray(x, dtype=np.float32)[-length:]
+            x = x if x.ndim == 2 else x[:, None]
+            padded.append(
+                np.pad(x, ((length - len(x), 0), (0, 0)), constant_values=np.nan)
+            )
+        X = padded
     arr = np.asarray(X, dtype=np.float32)  # (N, T) or (N, T, C)
     if arr.ndim == 3:
         arr = arr.reshape(arr.shape[0], -1)  # flatten C into features
@@ -221,6 +234,9 @@ class TabularFMSolver(BaseTSFMSolver):
 
     def build_adapter(self, task, model):
         if task == "classification":
+            # One feature row length per dataset: the longest training sample.
+            length = max(len(x) for x in self.X_train)
+            model[0].set_params(kw_args={"length": length})
             return model.fit(self.X_train, np.asarray(self.y_train))
         return super().build_adapter(task, model)
 

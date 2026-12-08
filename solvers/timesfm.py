@@ -51,6 +51,7 @@ class Solver(BaseTSFMSolver):
 
     context_length = 15360
     batch_size = 16
+    embed_sequences = 512  # channel sequences per embedding forward pass
 
     @property
     def supported_tasks(self):
@@ -104,7 +105,12 @@ class Solver(BaseTSFMSolver):
             target = rearrange(x[:, -self.context_length :], "b t c -> (b c) t")
             target = target.float()
             captured.clear()
-            with torch.inference_mode():
+            # bfloat16 on GPU: the embeddings feed a linear probe, not a forecast.
+            on_gpu = device.type == "cuda"
+            with (
+                torch.inference_mode(),
+                torch.autocast("cuda", torch.bfloat16, enabled=on_gpu),
+            ):
                 if v3:  # h: (b, v, patches, D)
                     model.decode(target[:, None].to(device), model.output_patch_len)
                     n_context = math.ceil(target.shape[-1] / model.input_patch_len)
@@ -119,7 +125,8 @@ class Solver(BaseTSFMSolver):
             return rearrange(h.float().cpu(), "(b c) t d -> b t (c d)", b=len(x))
 
         try:
-            return embed_in_batches(inputs, embed, self.batch_size)
+            batch_size = max(1, self.embed_sequences // inputs[0].shape[-1])
+            return embed_in_batches(inputs, embed, batch_size)
         finally:
             handle.remove()
 

@@ -4,6 +4,7 @@ from abc import abstractmethod
 from typing import Any, Literal, Sequence
 
 import numpy as np
+import scipy.signal
 import torch
 from benchopt import BaseSolver
 from sklearn.linear_model import LogisticRegression, Ridge
@@ -24,6 +25,17 @@ TaskType = Literal[
 # ---------------------------------------------------------------------------
 # Private adapter / encoder helpers used by build_adapter defaults
 # ---------------------------------------------------------------------------
+
+
+def to_length(series, length):
+    """A ``(T, C)`` series resampled to ``length`` steps, band-limited (FFT).
+
+    For the models that need one input length per dataset.
+    """
+    x = np.asarray(series, dtype=np.float32)
+    if len(x) == length:
+        return x
+    return scipy.signal.resample(x, length, axis=0).astype(np.float32)
 
 
 def embed_in_batches(inputs, embed, batch_size):
