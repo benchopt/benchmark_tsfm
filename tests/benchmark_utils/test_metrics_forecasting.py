@@ -4,16 +4,15 @@ import numpy as np
 import pytest
 
 from benchmark_utils.metrics import (
+    ALL_METRICS,
     _seasonal_naive_scales_per_window,
     mae,
     mase,
-    fev_mase,
-    fev_sql,
     smape,
     windows_valid_mask,
-    fev_wql,
 )
 from benchmark_utils.outputs import ForecastOutput
+from benchmark_utils.windowing import window_contexts, window_row_index
 
 
 def _point_forecast(point):
@@ -132,6 +131,21 @@ def test_smape_valid_mask():
     assert np.isnan(smape(y_true, forecast, valid_mask=valid))
 
 
+def _fev(name, y_true, forecast, seasonality, series_list, cutoffs, nan_masks=None):
+    """``fev_<name>`` called with the keywords the objective passes."""
+    valid_mask = None
+    if nan_masks is not None:
+        valid_mask = windows_valid_mask(nan_masks, cutoffs, y_true.shape)
+    return ALL_METRICS[f"fev_{name}"](
+        y_true,
+        forecast,
+        seasonality=seasonality,
+        contexts=window_contexts(series_list, cutoffs, nan_masks),
+        row_index=window_row_index(cutoffs),
+        valid_mask=valid_mask,
+    )
+
+
 def test_fev_metrics_average_per_window_and_channel():
     # Two series ending together, one window each, two channels: the
     # second channel has 10x the error and 10x the scale of the first.
@@ -140,11 +154,11 @@ def test_fev_metrics_average_per_window_and_channel():
     y_true = np.array([[[2.0, 20.0]], [[2.0, 20.0]]])
     forecast = _point_forecast(np.array([[[1.0, 10.0]], [[3.0, 30.0]]]))
     # |err| / scale is 1 everywhere
-    assert fev_mase(y_true, forecast, 1, series_list, cutoffs) == pytest.approx(1.0)
+    assert _fev("mase", y_true, forecast, 1, series_list, cutoffs) == pytest.approx(1.0)
     # per channel 2 * 0.5 * mean|err| / mean|y|: 1 / 2 and 10 / 20
-    assert fev_wql(y_true, forecast, series_list, cutoffs) == pytest.approx(0.5)
+    assert _fev("wql", y_true, forecast, 1, series_list, cutoffs) == pytest.approx(0.5)
     # a point forecast has one level 0.5: QL = |err| and SQL = MASE
-    assert fev_sql(y_true, forecast, 1, series_list, cutoffs) == pytest.approx(1.0)
+    assert _fev("sql", y_true, forecast, 1, series_list, cutoffs) == pytest.approx(1.0)
 
 
 def test_fev_scaled_metrics_drop_windows_shorter_than_the_season():
@@ -155,12 +169,44 @@ def test_fev_scaled_metrics_drop_windows_shorter_than_the_season():
     y_true = np.array([[[3.0], [4.0]], [[0.0], [2.0]]])
     forecast = _point_forecast(y_true + 2.0)
     # second series: scale |x_t - x_{t-3}| = 2, |err| = 2
-    assert fev_mase(y_true, forecast, 3, series_list, cutoffs) == pytest.approx(1.0)
-    assert fev_sql(y_true, forecast, 3, series_list, cutoffs) == pytest.approx(1.0)
+    assert _fev("mase", y_true, forecast, 3, series_list, cutoffs) == pytest.approx(1.0)
+    assert _fev("sql", y_true, forecast, 3, series_list, cutoffs) == pytest.approx(1.0)
 
 
 def test_fev_wql_floors_the_scale_at_one():
     series_list = [np.zeros((3, 1))]
     y_true = np.zeros((1, 1, 1))
     forecast = _point_forecast(np.full((1, 1, 1), 0.5))
-    assert fev_wql(y_true, forecast, series_list, [[2]]) == pytest.approx(0.5)
+    assert _fev("wql", y_true, forecast, 1, series_list, [[2]]) == pytest.approx(0.5)
+
+
+def test_fev_metrics_skip_imputed_targets_and_history():
+    # The series had a NaN at index 1 (history) and 4 (target), imputed
+    # to 0: the fev metrics score as if they were still missing.
+    series_list = [np.array([[1.0], [0.0], [3.0], [5.0], [0.0], [9.0]])]
+    nan_masks = [np.array([[False], [True], [False], [False], [True], [False]])]
+    cutoffs = [[4]]
+    y_true = series_list[0][4:][None]  # (1, 2, 1): imputed 0, then 9
+    forecast = _point_forecast(np.full_like(y_true, 7.0))
+    # scale: only |5 - 3| = 2 survives; target: only |9 - 7| = 2
+    for name in ("mase", "sql"):
+        value = _fev(name, y_true, forecast, 1, series_list, cutoffs, nan_masks)
+        assert value == pytest.approx(1.0)
+    # 2 * 0.5 * 2 / |9|
+    value = _fev("wql", y_true, forecast, 1, series_list, cutoffs, nan_masks)
+    assert value == pytest.approx(2.0 / 9.0)
+
+
+def test_window_row_index_counts_windows_from_the_end():
+    # unsorted cutoffs: the latest cutoff is the last window (0)
+    np.testing.assert_array_equal(
+        window_row_index([[5, 3, 4], [7]]), [[0, 0], [0, 2], [0, 1], [1, 0]]
+    )
+
+
+def test_window_contexts_restore_imputed_nan():
+    series_list = [np.array([[1.0], [0.0], [3.0]])]
+    nan_masks = [np.array([[False], [True], [False]])]
+    (ctx,) = window_contexts(series_list, [[3]], nan_masks)
+    np.testing.assert_array_equal(ctx[:, 0], [1.0, np.nan, 3.0])
+    assert series_list[0][1, 0] == 0.0  # the series itself is untouched

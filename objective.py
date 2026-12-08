@@ -60,6 +60,7 @@ from benchmark_utils.metrics import (  # noqa: F401  (re-exported)
     is_higher_better,
     windows_valid_mask,
 )
+from benchmark_utils.windowing import window_contexts, window_row_index
 
 
 class Objective(BaseObjective):
@@ -196,25 +197,14 @@ class Objective(BaseObjective):
                 nan_masks, self.cutoff_indexes, y_true.shape
             )
 
-        # Per-row history ``x[:cutoff]`` (views, no copy), aligned with the
-        # rows of ``y_true``. Metrics that scale by each window's own
-        # history (e.g. ``time_mase``) read it; the others ignore it.
-        contexts = [
-            np.asarray(series)[:cutoff]
-            for series, cutoffs in zip(self.X_test, self.cutoff_indexes)
-            for cutoff in cutoffs
-        ]
+        # Per-row history ``x[:cutoff]``, NaN where imputed, aligned with
+        # the rows of ``y_true``. Metrics that scale by each window's own
+        # history (e.g. ``time_mase``, ``fev_mase``) read it.
+        contexts = window_contexts(self.X_test, self.cutoff_indexes, nan_masks)
         # Per-row (series index, window index counted from the series end,
         # 0 = last window). Metrics that score each window on its own
         # (e.g. ``fev_*``) group rows by it; the others ignore it.
-        row_index = np.array(
-            [
-                (i, len(cutoffs) - 1 - rank)
-                for i, cutoffs in enumerate(self.cutoff_indexes)
-                for rank in np.argsort(cutoffs)
-            ],
-            dtype=np.int64,
-        ).reshape(-1, 2)
+        row_index = window_row_index(self.cutoff_indexes)
         kwargs = dict(
             y_train=self.X_train,
             seasonality=self.meta.get("seasonality", 1),

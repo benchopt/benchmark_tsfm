@@ -63,6 +63,57 @@ def impute_nan(series: np.ndarray, history_end: int | None = None) -> np.ndarray
     return series
 
 
+def window_contexts(
+    series_list: List[np.ndarray],
+    cutoff_indexes: List[List[int]],
+    nan_masks: Optional[List[np.ndarray]] = None,
+) -> List[np.ndarray]:
+    """History ``x[:cutoff]`` of each window, flattened series-major then
+    cutoff-minor, with NaN put back where ``nan_masks`` marks an imputed
+    value. Views of the series, or of one NaN-restored copy per series.
+
+    Parameters
+    ----------
+    series_list : list of np.ndarray (T_i, C)
+        The full series, imputed.
+    cutoff_indexes : list of list of int
+        For each series, the timesteps at which a window starts.
+    nan_masks : list of np.ndarray (T_i, C) of bool, or None
+        NaN locations of the series before imputation.
+
+    Returns
+    -------
+    list of np.ndarray (cutoff, C)
+    """
+    if nan_masks is None:
+        nan_masks = [None] * len(series_list)
+    contexts = []
+    for series, cutoffs, mask in zip(series_list, cutoff_indexes, nan_masks):
+        series = np.asarray(series)
+        if mask is not None and mask.any():
+            series = np.where(mask, np.nan, series)
+        contexts.extend(series[:cutoff] for cutoff in cutoffs)
+    return contexts
+
+
+def window_row_index(cutoff_indexes: List[List[int]]) -> np.ndarray:
+    """(series index, window index counted from the series end, 0 = last
+    window) of each window, flattened series-major then cutoff-minor.
+
+    Returns
+    -------
+    np.ndarray (M, 2) of int64
+    """
+    return np.array(
+        [
+            (i, len(cutoffs) - 1 - rank)
+            for i, cutoffs in enumerate(cutoff_indexes)
+            for rank in np.argsort(np.argsort(cutoffs))
+        ],
+        dtype=np.int64,
+    ).reshape(-1, 2)
+
+
 def windows_by_distance_to_end(
     series_list: List[np.ndarray], cutoff_indexes: List[List[int]]
 ) -> List[np.ndarray]:

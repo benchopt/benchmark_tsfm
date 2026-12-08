@@ -31,7 +31,6 @@ from sklearn.metrics import (
 
 from benchmark_utils.outputs import ForecastOutput
 from benchmark_utils.eval_protocols import PROTOCOLS, QUANTILE_LEVELS, Protocol
-from benchmark_utils.windowing import windows_by_distance_to_end
 
 # sklearn accepts int (0/1) for zero_division at runtime, but its stub only
 # types the str sentinel "warn"; typing the value as Any keeps pyright happy.
@@ -94,7 +93,6 @@ def _seasonal_naive_scales_per_window(
     cutoff_indexes: Iterable[Sequence[int]],
     seasonality: int,
     nan_masks: Sequence[np.ndarray | None] | None = None,
-    lag1_fallback: bool = True,
 ) -> np.ndarray:
     """Seasonal-naive scale per window and channel, following
     ``gluonts.ev.ts_stats.seasonal_error`` on the context available at
@@ -109,9 +107,6 @@ def _seasonal_naive_scales_per_window(
     seasonality : int
     nan_masks : list of np.ndarray (T_i, C) of bool, or None
         NaN locations of the targets before imputation.
-    lag1_fallback : bool
-        With a context not longer than the season, fall back to
-        seasonality 1 as gluonts. Otherwise the scale is NaN, as fev.
 
     Returns
     -------
@@ -127,9 +122,6 @@ def _seasonal_naive_scales_per_window(
             ctx = series[:cutoff]
             s = seasonality
             if seasonality >= ctx.shape[0]:
-                if not lag1_fallback:
-                    scales.append(np.full(series.shape[1], np.nan))
-                    continue
                 s = 1
             diff = np.abs(ctx[s:] - ctx[:-s])
             if nan_mask is not None:
@@ -354,92 +346,6 @@ def wql(
     return float(2.0 * per_level_sum.sum() / (len(levels) * denom))
 
 
-def fev_mase(
-    y_true: np.ndarray,
-    forecast: ForecastOutput,
-    seasonality: int = 1,
-    series_list: Sequence[np.ndarray] | None = None,
-    cutoff_indexes: Sequence[Sequence[int]] | None = None,
-    nan_masks: Sequence[np.ndarray] | None = None,
-    valid_mask: np.ndarray | None = None,
-    **_,
-) -> float:
-    """MASE aggregated as fev-bench: mean per window and channel, then over
-    channels and windows. Contexts not longer than the season are left out.
-    """
-    scales = _seasonal_naive_scales_per_window(
-        series_list, cutoff_indexes, seasonality, nan_masks, lag1_fallback=False
-    )
-    err = np.abs(y_true - _point_from_forecast(forecast)) / scales[:, None, :]
-    if valid_mask is not None:
-        err = np.where(valid_mask, err, np.nan)
-    # NaN skipped within a window (fev's ``_safemean``), not across channels.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        per_window = [
-            np.mean(np.nanmean(err[w], axis=(0, 1)))
-            for w in windows_by_distance_to_end(series_list, cutoff_indexes)
-        ]
-    return float(np.mean(per_window))
-
-
-def fev_sql(
-    y_true: np.ndarray,
-    forecast: ForecastOutput,
-    seasonality: int = 1,
-    series_list: Sequence[np.ndarray] | None = None,
-    cutoff_indexes: Sequence[Sequence[int]] | None = None,
-    nan_masks: Sequence[np.ndarray] | None = None,
-    valid_mask: np.ndarray | None = None,
-    **_,
-) -> float:
-    """Scaled Quantile Loss: quantile loss over the seasonal-naive scale,
-    averaged over levels and aggregated as :func:`fev_mase`.
-
-    A median-only forecast scores as its copy on symmetric levels, where
-    ``|1{y <= q} - level|`` averages to 0.5.
-    """
-    scales = _seasonal_naive_scales_per_window(
-        series_list, cutoff_indexes, seasonality, nan_masks, lag1_fallback=False
-    )
-    q, levels = _stacked(forecast)
-    y = y_true if valid_mask is None else np.where(valid_mask, y_true, np.nan)
-    ql = 2 * np.abs((y[..., None] - q) * ((y[..., None] <= q) - levels))
-    sql = ql / scales[:, None, :, None]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        per_window = [
-            np.mean(np.nanmean(sql[w], axis=(0, 1, 3)))
-            for w in windows_by_distance_to_end(series_list, cutoff_indexes)
-        ]
-    return float(np.mean(per_window))
-
-
-def fev_wql(
-    y_true: np.ndarray,
-    forecast: ForecastOutput,
-    series_list: Sequence[np.ndarray] | None = None,
-    cutoff_indexes: Sequence[Sequence[int]] | None = None,
-    valid_mask: np.ndarray | None = None,
-    **_,
-) -> float:
-    """WQL aggregated as :func:`fev_mase`, with ``mean|y|`` floored at 1
-    (fev-bench's ``epsilon``)."""
-    q, levels = _stacked(forecast)
-    y = y_true if valid_mask is None else np.where(valid_mask, y_true, np.nan)
-    ql = 2 * np.abs((y[..., None] - q) * ((y[..., None] <= q) - levels))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        per_window = [
-            np.mean(
-                np.nanmean(ql[w], axis=(0, 1, 3))
-                / np.maximum(np.nanmean(np.abs(y[w]), axis=(0, 1)), 1.0)
-            )
-            for w in windows_by_distance_to_end(series_list, cutoff_indexes)
-        ]
-    return float(np.mean(per_window))
-
-
 def mcis(
     y_true: np.ndarray,
     forecast: ForecastOutput,
@@ -513,11 +419,19 @@ def _level_columns(forecast: ForecastOutput, label: str):
 
 
 class _Inputs:
-    """Truth, forecast and validity, shared by every metric of one call."""
+    """Truth, forecast and validity, shared by every metric of one call.
 
-    def __init__(self, protocol: Protocol, y_true, forecast: ForecastOutput):
+    ``valid_mask`` (M, H, C) marks the observed targets: an imputed one
+    is set to NaN, so it is scored as missing.
+    """
+
+    def __init__(
+        self, protocol: Protocol, y_true, forecast: ForecastOutput, valid_mask=None
+    ):
         quants, cols = _level_columns(forecast, protocol.label)
         self.gt = np.asarray(y_true, dtype=np.float64)  # (M, H, C)
+        if valid_mask is not None:
+            self.gt = np.where(valid_mask, self.gt, np.nan)
         self.quants, self.cols = quants, cols
         self.median = self.quantile(_MEDIAN)
         if protocol.missing == "nonfinite":
@@ -738,6 +652,7 @@ def protocol_unit_values(
     contexts=None,
     seasonality=1,
     row_index=None,
+    valid_mask=None,
 ):
     """Per-unit (G, C) values of a core ``metric`` under ``protocol``.
 
@@ -750,7 +665,7 @@ def protocol_unit_values(
         p,
         _METRICS[metric],
         f"{protocol}_{metric}",
-        _Inputs(p, y_true, forecast),
+        _Inputs(p, y_true, forecast, valid_mask),
         contexts,
         seasonality,
         row_index,
@@ -766,9 +681,10 @@ def _make_metric(p: Protocol, exposed: str, core: str):
         contexts=None,
         seasonality=1,
         row_index=None,
+        valid_mask=None,
         **_,
     ):
-        inp = _Inputs(p, y_true, forecast)
+        inp = _Inputs(p, y_true, forecast, valid_mask)
         if p.invalid_forecast == "nan" and not inp.forecast_is_finite():
             warnings.warn(
                 f"{name}: the forecast has NaN or inf values, which {p.label} "
@@ -790,7 +706,8 @@ def _make_metric(p: Protocol, exposed: str, core: str):
 
 
 # ``<protocol>_<metric>`` → metric(y_true, forecast, contexts=None,
-# seasonality=1, row_index=None, **_), generated from the protocols.
+# seasonality=1, row_index=None, valid_mask=None, **_), generated from
+# the protocols.
 PROTOCOL_METRICS = {
     f"{p.name}_{exposed}": _make_metric(p, exposed, core)
     for p in PROTOCOLS.values()
@@ -1163,9 +1080,8 @@ FORECASTING_METRICS = {
     "mcis": mcis,
     "pinball": pinball,
     "skill_score_ratio": skill_score_ratio,
-    "fev_sql": fev_sql,
-    "fev_mase": fev_mase,
-    "fev_wql": fev_wql,
+    # fev-bench's metrics, as the fev protocol scores them.
+    **{name: PROTOCOL_METRICS[name] for name in ("fev_sql", "fev_mase", "fev_wql")},
 }
 
 CLASSIFICATION_METRICS = {
