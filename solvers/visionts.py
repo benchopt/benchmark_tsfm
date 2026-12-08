@@ -79,23 +79,28 @@ class Solver(BaseTSFMSolver):
     batch_size = 256  # images per forward pass, one per chunk of channels
 
     @property
+    def _version(self):
+        # ``-s VisionTS[version=1]`` on the command line gives the integer 1.
+        return str(self.version)
+
+    @property
     def supported_tasks(self):
         return {"forecasting"}
 
     @property
     def model_id(self):
-        return f"VisionTS{'++' if self.version == '++' else ''}-{self.size}"
+        return f"VisionTS{'++' if self._version == '++' else ''}-{self.size}"
 
     @property
     def quantile_levels(self):
-        return CANONICAL_QUANTILE_LEVELS if self.version == "++" else (0.5,)
+        return CANONICAL_QUANTILE_LEVELS if self._version == "++" else (0.5,)
 
     def load_model(self, device, dtype):
         # The MAE runs in float32 regardless of the requested dtype. The
         # weights are loaded here: upstream only prints a message when its own
         # loading fails, and goes on with a randomly initialised model.
         arch = f"mae_{self.size}"
-        match self.version:
+        match self._version:
             case "1":
                 model = VisionTS(arch, load_ckpt=False)
                 state = torch.hub.load_state_dict_from_url(
@@ -113,7 +118,7 @@ class Solver(BaseTSFMSolver):
                     for k, v in state["model"].items()
                 }
             case _:
-                raise ValueError(f"Unsupported VisionTS version {self.version!r}")
+                raise ValueError(f"Unsupported VisionTS version {self._version!r}")
         model.vision_model.load_state_dict(state, strict=True)
         return model.to(device).eval()
 
@@ -123,7 +128,7 @@ class Solver(BaseTSFMSolver):
 
     def _predict(self, x, prediction_length, periodicity):
         """(B, T, V) histories to (B, H, V, Q) quantiles."""
-        if self.version == "++":
+        if self._version == "++":
             self.model.update_config(
                 context_len=x.shape[1],
                 pred_len=prediction_length,
@@ -147,7 +152,7 @@ class Solver(BaseTSFMSolver):
         """Return one (horizon, channels, quantiles) tensor per input history."""
         periodicity = self._periodicity()
         context = max(1, round(self.context_length / periodicity)) * periodicity
-        joint = self.version == "++" and self.multivariate
+        joint = self._version == "++" and self.multivariate
         width = self.max_variates if joint else 1
         device = next(self.model.parameters()).device
 
