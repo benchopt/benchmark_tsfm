@@ -13,6 +13,7 @@ A new model subclasses :class:`TabularFMSolver`. ``doc/tabular_fm.rst``
 explains how its two hooks serve each task.
 """
 
+import os
 from abc import abstractmethod
 
 import numpy as np
@@ -68,13 +69,14 @@ class _RegressorEngine(ForecastEngine):
     """tabicl ForecastEngine that fits a given regressor on each series.
 
     Only the per-series inference routine changes. It runs on each series in
-    loky processes, ``WORKERS_PER_GPU`` per GPU, or up to 8 on CPU. The engine
-    is pickled to those processes, so the regressor must be unfitted.
+    loky processes, ``WORKERS_PER_GPU`` per GPU (environment variable
+    ``TABICL_WORKERS_PER_GPU``, 8 by default), or up to 8 on CPU. The engine is
+    pickled to those processes, so the regressor must be unfitted.
     """
 
     # A per-series fit uses a small part of a GPU and spends time loading the
     # checkpoint, so several workers share each GPU.
-    WORKERS_PER_GPU = 8
+    WORKERS_PER_GPU = int(os.environ.get("TABICL_WORKERS_PER_GPU", 8))
 
     def __init__(self, regressor, predict_quantiles):
         super().__init__()
