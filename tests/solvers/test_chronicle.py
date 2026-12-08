@@ -12,7 +12,6 @@ import pytest
 
 np = pytest.importorskip("numpy")
 torch = pytest.importorskip("torch")
-pytest.importorskip("einops")
 pytest.importorskip("safetensors")
 Benchmark = pytest.importorskip("benchopt.benchmark").Benchmark
 
