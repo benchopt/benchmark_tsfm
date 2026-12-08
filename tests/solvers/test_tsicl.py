@@ -50,7 +50,7 @@ def _solver():
 
 def test_model_id_and_tasks():
     solver = Solver.get_instance()
-    assert solver.model_id == "TS-ICL-v1"
+    assert solver.model_id == "TS-ICL-v2"
     assert solver.supported_tasks == {"forecasting", "classification"}
 
 

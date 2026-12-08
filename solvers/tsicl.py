@@ -74,14 +74,10 @@ class Solver(BaseTSFMSolver):
     # TS-ICL batches on its own token budget, so each call gets a whole group.
     inference_batch_size = sys.maxsize
 
-    requirements = [
-        "pip::tsicl @ git+https://github.com/EDF-Lab/ts-icl.git"
-        "@8d50ddb909d024adcb5cd949d8b38be8ce1f8f15",
-        "pip::einops",
-    ]
+    requirements = ["pip::tsicl>=0.3.0", "pip::einops"]
 
     parameters = {
-        "version": ["v1"],
+        "version": ["v2"],
     }
 
     supported_tasks = {"forecasting", "classification"}
