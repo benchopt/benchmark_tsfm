@@ -24,7 +24,7 @@ from einops import rearrange
 from tsicl import TSICL
 
 from benchmark_utils.adapters.base import BaseTSFMAdapter
-from benchmark_utils.base_solver import BaseTSFMSolver
+from benchmark_utils.base_solver import BaseTSFMSolver, to_length
 from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
@@ -33,7 +33,8 @@ class _TSICLClassifier(BaseTSFMAdapter):
 
     def __init__(self, model, X_train, y_train, device):
         self.model = model
-        self.X_train = _to_tsicl(X_train)
+        self.length = max(len(x) for x in X_train)
+        self.X_train = self._series(X_train)
         self.y_train = np.asarray(y_train)
         self.device = device
 
@@ -41,16 +42,21 @@ class _TSICLClassifier(BaseTSFMAdapter):
         return self.model.classify(
             self.X_train,
             self.y_train,
-            _to_tsicl(x),
+            self._series(x),
             variant="combined",
             device=torch.device(self.device),
         )
 
+    def _series(self, X):
+        """``(T_i, C)`` series to TS-ICL's 1-D ``(T_i,)`` or ``(C, T)`` arrays.
 
-def _to_tsicl(X):
-    """``(T_i, C)`` series to TS-ICL's 1-D ``(T_i,)`` or ``(C, T)`` arrays."""
-    series = [np.asarray(s, dtype=np.float32).reshape(len(s), -1).T for s in X]
-    return [s[0] if len(s) == 1 else s for s in series]
+        TS-ICL needs one ``(C, T)`` shape for multivariate series, so these are
+        resampled to the longest training length.
+        """
+        series = [np.asarray(s, dtype=np.float32).reshape(len(s), -1) for s in X]
+        if series[0].shape[1] == 1:
+            return [s[:, 0] for s in series]
+        return [to_length(s, self.length).T for s in series]
 
 
 class Solver(BaseTSFMSolver):

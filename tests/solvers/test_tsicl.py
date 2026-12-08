@@ -98,6 +98,9 @@ def test_classifier_inputs():
     X_train, X_test, kw = solver.model.classify_calls[0]
     assert [x.shape for x in X_train] == [(4,), (6,)]  # univariate as 1-D
     assert kw["variant"] == "combined"
-    solver.X_train = [np.zeros((5, 3))]
+    solver.X_train = [np.zeros((5, 3)), np.zeros((7, 3))]
     adapter = solver.build_adapter("classification", solver.model)
-    assert adapter.X_train[0].shape == (3, 5)  # multivariate as (C, T)
+    adapter.predict([np.ones((4, 3))])
+    X_train, X_test, _ = solver.model.classify_calls[-1]
+    # multivariate as (C, T), resampled to the longest training length
+    assert [x.shape for x in X_train + X_test] == [(3, 7)] * 3
