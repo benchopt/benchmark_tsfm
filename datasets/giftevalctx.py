@@ -40,14 +40,13 @@ References:
     https://arxiv.org/abs/2610.17794
 """
 
-import json
-
 import numpy as np
 import pandas as pd
 from benchopt import BaseDataset
 from huggingface_hub import hf_hub_download
 
 from benchmark_utils.covariates import Covariates, TextContext
+from benchmark_utils.gift_eval_ctx import effects_text
 from benchmark_utils.forecasting_constants import (
     FORECASTING_METRICS,
     gift_eval_seasonality,
@@ -65,36 +64,6 @@ def load_instances(columns=None):
     """The benchmark table, one row per instance."""
     path = hf_hub_download(REPO, FILENAME, repo_type="dataset", revision=REVISION)
     return pd.read_parquet(path, columns=columns)
-
-
-def effects_text(macro, micro, history, context="macro_micro"):
-    """The structured effects of an instance, as the reference prompt words them.
-
-    Parameters
-    ----------
-    macro, micro : str
-        The JSON strings of the instance.
-    history : np.ndarray (T,)
-        Its history, possibly with NaN.
-    context : str
-        ``"macro_micro"`` or ``"macro"``.
-    """
-    effects = {"macro": json.loads(macro)}
-    if context == "macro_micro":
-        effects["micro"] = json.loads(micro)
-    text = "Structured effects (describing future behavior):\n"
-    text += json.dumps(effects, indent=2)
-
-    bounds = effects["macro"].get("level_range")
-    finite = history[np.isfinite(history)]
-    if bounds is not None and len(finite):
-        low, span = float(finite.min()), float(finite.max() - finite.min())
-        raw_low, raw_high = (low + v / 100 * span for v in bounds)
-        text += (
-            "\n\nThe macro level_range corresponds to the inclusive raw-value "
-            f"range [{raw_low:.10g}, {raw_high:.10g}] over the forecast horizon."
-        )
-    return text
 
 
 class Dataset(BaseDataset):

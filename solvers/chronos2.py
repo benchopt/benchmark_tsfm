@@ -16,6 +16,15 @@ the pipeline accepts a list of variable-length inputs and applies
 left-padding internally. Covariates go with their target as in fev-bench's
 ``predict_fev``, categories as strings.
 
+Text: a Chronos-3 checkpoint reads statements in fixed sentence forms, which
+its ``Translator`` (an LLM) writes from plain text. With ``use_text``, the
+structured effects of GIFT-Eval-CTX (``covariates.text``) are turned into
+these statements by rule (:mod:`benchmark_utils.gift_eval_ctx`) and given
+through ``predict_df``; any other text is ignored. With text, upstream
+forecasts each item on its own, without its accuracy options, and clips the
+forecast at the stated floor and ceiling; a window with numerical covariates
+or a horizon it cannot forecast in one pass is forecast without text.
+
 References
 ----------
     https://github.com/amazon-science/chronos-forecasting
@@ -24,8 +33,10 @@ References
 import sys
 
 import numpy as np
+import pandas as pd
 import torch
 from chronos import Chronos2Pipeline, Chronos3Pipeline
+from chronos.chronos3.text import ForecastTexts, ItemTranslation, Statement
 from einops import rearrange
 
 from benchmark_utils.base_solver import (
@@ -33,7 +44,11 @@ from benchmark_utils.base_solver import (
     LinearProbeHead,
     embed_in_batches,
 )
-from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
+from benchmark_utils.forecasting_constants import (
+    CANONICAL_QUANTILE_LEVELS,
+    safe_freq,
+)
+from benchmark_utils.gift_eval_ctx import chronos3_statements, parse_effects
 
 
 class Solver(LinearProbeHead, BaseTSFMSolver):
@@ -47,6 +62,8 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
         Chronos-3.
     cross_learning : bool
         Share information across the series of a batch.
+    use_text : bool
+        Chronos-3 only: read the structured effects of a GIFT-Eval-CTX window.
     """
 
     name = "Chronos2"
@@ -60,6 +77,7 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
     parameters = {
         "version": ["2", "3-base"],
         "cross_learning": [True],
+        "use_text": [True],
     }
 
     @property
@@ -86,7 +104,93 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
         # predict_quantiles slices the native grid, no interpolation.
         return CANONICAL_QUANTILE_LEVELS
 
+    def _statements(self, inp, cov, prediction_length):
+        """The Chronos-3 statements of a window, empty when it has none."""
+        if not self.use_text or not str(self.version).startswith("3"):
+            return ()
+        text = getattr(cov, "text", None)
+        if text is None or not len(text[0]) or inp.shape[1] != 1:
+            return ()
+        if cov.hist_covars is not None or cov.future_covars is not None:
+            return ()
+        effects = parse_effects(text[0].texts[-1])
+        if effects is None:
+            return ()
+        history = inp[:, 0].numpy()
+        return tuple(
+            Statement(**fields)
+            for fields in chronos3_statements(effects, history, prediction_length)
+        )
+
+    def _forecast_with_text(self, inputs, statements, prediction_length):
+        """Forecast univariate windows with their statements through predict_df."""
+        freq = safe_freq(self.meta.get("freq"))
+        frames, items = [], {}
+        for i, (inp, item) in enumerate(zip(inputs, statements)):
+            timestamps = pd.date_range("2000-01-01", periods=len(inp), freq=freq)
+            frames.append(
+                pd.DataFrame(
+                    {
+                        "item_id": f"{i:08d}",
+                        "timestamp": timestamps,
+                        "target": inp[:, 0].numpy(),
+                    }
+                )
+            )
+            if item:
+                items[f"{i:08d}"] = ItemTranslation(timestamps[-1], item)
+        texts = ForecastTexts(
+            freq=freq,
+            prediction_length=prediction_length,
+            text_version=self.model.model.text_config.text_version,
+            items=items,
+        )
+        with torch.no_grad():
+            forecast = self.model.predict_df(
+                pd.concat(frames, ignore_index=True),
+                prediction_length=prediction_length,
+                quantile_levels=list(self.quantile_levels),
+                batch_size=self.batch_size,
+                freq=freq,
+                text=texts,
+            )
+        columns = [str(q) for q in self.quantile_levels]
+        values = forecast.sort_values(["item_id", "timestamp"])[columns].to_numpy()
+        values = values.reshape(len(inputs), prediction_length, 1, len(columns))
+        return [torch.from_numpy(v.copy()) for v in values]
+
     def forecast_batch(self, inputs, covariates, prediction_length):
+        statements = [
+            self._statements(inp, cov, prediction_length)
+            for inp, cov in zip(inputs, covariates)
+        ]
+        if any(statements):
+            limit = self.model.max_output_patches * self.model.model_output_patch_size
+            if prediction_length <= limit:
+                # Windows with and without text are forecast apart: with text
+                # in a call, upstream drops cross-learning for all of its items.
+                with_text = [i for i, item in enumerate(statements) if item]
+                rest = [i for i, item in enumerate(statements) if not item]
+                outputs = [None] * len(inputs)
+                forecasts = self._forecast_with_text(
+                    [inputs[i] for i in with_text],
+                    [statements[i] for i in with_text],
+                    prediction_length,
+                )
+                for i, forecast in zip(with_text, forecasts):
+                    outputs[i] = forecast
+                if rest:
+                    forecasts = self._forecast(
+                        [inputs[i] for i in rest],
+                        [covariates[i] for i in rest],
+                        prediction_length,
+                    )
+                    for i, forecast in zip(rest, forecasts):
+                        outputs[i] = forecast
+                return outputs
+        return self._forecast(inputs, covariates, prediction_length)
+
+    def _forecast(self, inputs, covariates, prediction_length):
         # inputs: list of (T, C) tensors; Chronos-2 expects (C, T)
         chrono_inputs = []
         for inp, cov in zip(inputs, covariates):
