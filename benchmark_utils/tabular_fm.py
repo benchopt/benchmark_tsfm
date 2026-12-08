@@ -22,6 +22,7 @@ import torch
 from sklearn.base import clone
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer
+from tabicl import TabICLRegressor
 from tabicl.forecast import TabICLForecaster
 from tabicl.forecast._dispatch import SeriesDispatcher
 from tabicl.forecast._engine import ForecastEngine
@@ -65,6 +66,34 @@ class _SharedGPUDispatcher(SeriesDispatcher):
         return super()._run_gpu_batch(train_tsdf, test_tsdf, gpu_id, **kwargs)
 
 
+# Networks read by tabicl regressors in this process, by checkpoint.
+_NETWORKS = {}
+
+
+def _reuse_network(regressor):
+    """Make ``regressor.fit`` reuse the network already read in this process.
+
+    tabicl reads its checkpoint at every ``fit``, and forecasting fits one
+    regressor per series.
+    """
+    load = regressor._load_model
+    key = (regressor.model_path, regressor.checkpoint_version)
+
+    def load_once():
+        if key not in _NETWORKS:
+            load()
+            _NETWORKS[key] = (
+                regressor.model_,
+                regressor.model_config_,
+                regressor.model_path_,
+            )
+        regressor.model_, regressor.model_config_, regressor.model_path_ = _NETWORKS[
+            key
+        ]
+
+    regressor._load_model = load_once
+
+
 class _RegressorEngine(ForecastEngine):
     """tabicl ForecastEngine that fits a given regressor on each series.
 
@@ -90,7 +119,10 @@ class _RegressorEngine(ForecastEngine):
 
     def _inference_routine(self, train_X, train_y, test_X, quantiles=None):
         # Fit a clone so the template never carries fitted weights.
-        model = clone(self._regressor).fit(train_X, train_y)
+        model = clone(self._regressor)
+        if isinstance(model, TabICLRegressor):
+            _reuse_network(model)
+        model.fit(train_X, train_y)
         q = self._predict_quantiles(model, test_X, quantiles)  # (n_test, Q)
         # tabicl requires a point column; the benchmark only reads quantiles.
         result = {"target": q.mean(axis=1)}
