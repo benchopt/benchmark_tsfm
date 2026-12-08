@@ -2,14 +2,13 @@
 
 Directly supports:
   - forecasting : zero-shot via ``TSICL.forecast``
-  - classification : ``TSICL.classify``, a kernel ridge on the frozen imputer's
-    pooled hidden states (the ``combined`` variant, without MiniRocket)
 
-Each ``forecast_batch`` call goes to the model at once: TS-ICL groups series
-by length and sizes its batches on a token budget. Covariates go with their
-target as in TS-ICL's fev-bench script; categorical ones are dropped, as that
-script drops non-numeric columns. Multivariate targets are forecast channel by
-channel.
+Additionally provides:
+  - ``embed_batch``: the context mean of the last hidden states of each
+    channel, for the shared linear probe.
+
+Covariates go with their target as in TS-ICL's fev-bench script; categorical
+ones are dropped, as that script drops non-numeric columns.
 
 References
 ----------
@@ -23,43 +22,15 @@ import torch
 from einops import rearrange
 from tsicl import TSICL
 
-from benchmark_utils.adapters.base import BaseTSFMAdapter
-from benchmark_utils.base_solver import BaseTSFMSolver, to_length
+from benchmark_utils.base_solver import (
+    BaseTSFMSolver,
+    LinearProbeHead,
+    embed_in_batches,
+)
 from benchmark_utils.forecasting_constants import CANONICAL_QUANTILE_LEVELS
 
 
-class _TSICLClassifier(BaseTSFMAdapter):
-    """TS-ICL's in-context classifier, with the training set kept as context."""
-
-    def __init__(self, model, X_train, y_train, device):
-        self.model = model
-        self.length = max(len(x) for x in X_train)
-        self.X_train = self._series(X_train)
-        self.y_train = np.asarray(y_train)
-        self.device = device
-
-    def predict(self, x):
-        return self.model.classify(
-            self.X_train,
-            self.y_train,
-            self._series(x),
-            variant="combined",
-            device=torch.device(self.device),
-        )
-
-    def _series(self, X):
-        """``(T_i, C)`` series to TS-ICL's 1-D ``(T_i,)`` or ``(C, T)`` arrays.
-
-        TS-ICL needs one ``(C, T)`` shape for multivariate series, so these are
-        resampled to the longest training length.
-        """
-        series = [np.asarray(s, dtype=np.float32).reshape(len(s), -1) for s in X]
-        if series[0].shape[1] == 1:
-            return [s[:, 0] for s in series]
-        return [to_length(s, self.length).T for s in series]
-
-
-class Solver(BaseTSFMSolver):
+class Solver(LinearProbeHead, BaseTSFMSolver):
     """EDF TS-ICL zero-shot solver.
 
     Parameters
@@ -93,12 +64,10 @@ class Solver(BaseTSFMSolver):
         return TSICL(checkpoint_version=f"tsicl-{self.version}.ckpt", precision="fp32")
 
     def forecast_batch(self, inputs, covariates, prediction_length):
-        cap = self.model.max_context_length
         items = []
         for inp, cov in zip(inputs, covariates):
-            # TS-ICL reads the last max_context_length steps of every channel.
-            target = inp[-cap:].float().numpy().copy()
-            # A channel without any observation would make the series all NaN.
+            target = inp.float().numpy().copy()
+            # TS-ICL rejects a channel without any observation.
             target[:, np.isnan(target).all(axis=0)] = 0.0
             past, future = {}, {}
             for kind, arrays, categorical in (
@@ -110,7 +79,7 @@ class Solver(BaseTSFMSolver):
                 for j, col in enumerate(np.asarray(arrays[0], dtype=np.float32).T):
                     if categorical is not None and categorical[j]:
                         continue
-                    past[f"{kind}_{j}"] = col[: len(inp)][-cap:]
+                    past[f"{kind}_{j}"] = col[: len(inp)]
                     if kind == "future":
                         future[f"{kind}_{j}"] = col[len(inp) :]
             # TS-ICL rejects empty covariate dictionaries.
@@ -128,7 +97,15 @@ class Solver(BaseTSFMSolver):
         )
         return [rearrange(q, "c h q -> h c q") for q in quantiles]
 
-    def build_adapter(self, task, model):
-        if task == "classification":
-            return _TSICLClassifier(model, self.X_train, self.y_train, self.device)
-        return super().build_adapter(task, model)
+    def embed_batch(self, inputs):
+        """One (C * 512,) vector per (T, C) input."""
+
+        def embed(x):  # (B, T, C) -> B vectors
+            features = self.model.extract_features(
+                x.transpose(1, 2).float().numpy(),
+                multivariate="ind",  # one channel at a time, the same for any batch
+                device=torch.device(self.device),
+            )
+            return torch.from_numpy(features.blocks["LAST"]).flatten(1)
+
+        return embed_in_batches(inputs, embed, 256)
