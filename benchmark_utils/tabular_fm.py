@@ -13,6 +13,7 @@ A new model subclasses :class:`TabularFMSolver`. ``doc/tabular_fm.rst``
 explains how its two hooks serve each task.
 """
 
+import os
 from abc import abstractmethod
 
 import numpy as np
@@ -21,7 +22,9 @@ import torch
 from sklearn.base import clone
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer
+from tabicl import TabICLRegressor
 from tabicl.forecast import TabICLForecaster
+from tabicl.forecast._dispatch import SeriesDispatcher
 from tabicl.forecast._engine import ForecastEngine
 
 from benchmark_utils.base_solver import BaseTSFMSolver
@@ -55,23 +58,71 @@ def to_tabular(X, length=None):
     return arr
 
 
+class _SharedGPUDispatcher(SeriesDispatcher):
+    """tabicl's SeriesDispatcher with several loky workers per GPU."""
+
+    def _run_gpu_batch(self, train_tsdf, test_tsdf, gpu_id, **kwargs):
+        gpu_id %= torch.cuda.device_count()  # tabicl assumes one worker per GPU
+        return super()._run_gpu_batch(train_tsdf, test_tsdf, gpu_id, **kwargs)
+
+
+# Networks read by tabicl regressors in this process, by checkpoint.
+_NETWORKS = {}
+
+
+def _reuse_network(regressor):
+    """Make ``regressor.fit`` reuse the network already read in this process.
+
+    tabicl reads its checkpoint at every ``fit``, and forecasting fits one
+    regressor per series.
+    """
+    load = regressor._load_model
+    key = (regressor.model_path, regressor.checkpoint_version)
+
+    def load_once():
+        if key not in _NETWORKS:
+            load()
+            _NETWORKS[key] = (
+                regressor.model_,
+                regressor.model_config_,
+                regressor.model_path_,
+            )
+        regressor.model_, regressor.model_config_, regressor.model_path_ = _NETWORKS[
+            key
+        ]
+
+    regressor._load_model = load_once
+
+
 class _RegressorEngine(ForecastEngine):
     """tabicl ForecastEngine that fits a given regressor on each series.
 
-    Only the per-series inference routine changes. tabicl's SeriesDispatcher
-    runs it on each series in loky processes (up to 8 on CPU, one per GPU
-    with several GPUs) or in the main process on a single GPU. The engine is
+    Only the per-series inference routine changes. It runs on each series in
+    loky processes, ``WORKERS_PER_GPU`` per GPU (environment variable
+    ``TABICL_WORKERS_PER_GPU``, 8 by default), or up to 8 on CPU. The engine is
     pickled to those processes, so the regressor must be unfitted.
     """
+
+    # A per-series fit uses a small part of a GPU and spends time loading the
+    # checkpoint, so several workers share each GPU.
+    WORKERS_PER_GPU = int(os.environ.get("TABICL_WORKERS_PER_GPU", 8))
 
     def __init__(self, regressor, predict_quantiles):
         super().__init__()
         self._regressor = regressor
         self._predict_quantiles = predict_quantiles
+        if torch.cuda.is_available():
+            self._dispatcher = _SharedGPUDispatcher(
+                self._inference_routine,
+                num_workers=self.WORKERS_PER_GPU * torch.cuda.device_count(),
+            )
 
     def _inference_routine(self, train_X, train_y, test_X, quantiles=None):
         # Fit a clone so the template never carries fitted weights.
-        model = clone(self._regressor).fit(train_X, train_y)
+        model = clone(self._regressor)
+        if isinstance(model, TabICLRegressor):
+            _reuse_network(model)
+        model.fit(train_X, train_y)
         q = self._predict_quantiles(model, test_X, quantiles)  # (n_test, Q)
         # tabicl requires a point column; the benchmark only reads quantiles.
         result = {"target": q.mean(axis=1)}
