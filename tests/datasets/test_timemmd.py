@@ -64,6 +64,9 @@ def test_text_context_dates_and_drops_empty_facts(timemmd):
     np.testing.assert_array_equal(context.available_from, [1, 2, 3])
     lagged = timemmd.text_context(texts, end.to_numpy(), lag=1)
     np.testing.assert_array_equal(lagged.available_from, [2, 3, 4])
+    assert lagged.timestamps is None
+    dated = timemmd.text_context(texts, end.to_numpy(), timestamps=end.to_numpy())
+    assert dated.until(2).timestamps is dated.timestamps
 
 
 def test_text_follows_the_cutoff():

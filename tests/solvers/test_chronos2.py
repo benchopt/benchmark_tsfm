@@ -165,3 +165,50 @@ def test_chronos3_text_falls_back():
         solver.model, solver.meta = FakeTextPipeline(), {"freq": "H"}
         solver.forecast_batch(inputs, covariates, prediction_length=horizon)
         assert solver.model.plain == [1] and not solver.model.texts
+
+
+class FakeTranslator:
+    """Gives every item one statement, as a ``Translator`` would."""
+
+    text_version = 1
+
+    def __init__(self):
+        self.calls = []
+
+    def translate_df(self, df, text, prediction_length):
+        from chronos.chronos3.text import ForecastTexts, ItemTranslation, Statement
+
+        self.calls.append(dict(text))
+        items = {}
+        for item_id, group in df.groupby("item_id"):
+            statement = Statement(sentence=text[item_id], type="waypoint")
+            items[item_id] = ItemTranslation(group["timestamp"].iloc[-1], (statement,))
+        return ForecastTexts("W-MON", prediction_length, 1, items)
+
+
+def test_chronos3_translates_dated_free_text():
+    solver = Solver.get_instance(version="3-base", translator="anthropic")
+    solver.model, solver.meta = FakeTextPipeline(), {"freq": "W"}
+    solver.model.benchmark_translator = FakeTranslator()
+    solver.model.benchmark_translations = {}
+    dates = np.arange("2024-01-01", "2024-12-01", 7, dtype="datetime64[D]")
+    history = np.linspace(1.0, 2.0, 20, dtype=np.float32)
+    dated = TextContext(np.array([5, 9]), ["old news", "prices rose"], dates)
+    undated = TextContext(np.array([5]), ["prices rose"])
+    inputs = [torch.from_numpy(history[:, None])] * 3
+    covariates = [Covariates(text=[c]) for c in (dated, undated, dated.until(3))]
+    out = solver.forecast_batch(inputs, covariates, prediction_length=2)
+    # The dated window reads its latest text; a text without dates, and a
+    # window with no text known yet, are forecast without.
+    assert [float(o[0, 0, 0]) for o in out] == [1.0, -1.0, -1.0]
+    assert solver.model.benchmark_translator.calls == [{"00000000": "prices rose"}]
+    (frame,) = solver.model.frames
+    assert list(frame["timestamp"]) == list(dates[:20])
+    # A second pass on the same windows, as the leakage probe does, asks nothing.
+    solver.forecast_batch(inputs, covariates, prediction_length=2)
+    assert len(solver.model.benchmark_translator.calls) == 1
+
+    off = Solver.get_instance(version="3-base")
+    off.model, off.meta = FakeTextPipeline(), {"freq": "W"}
+    off.forecast_batch(inputs, covariates, prediction_length=2)
+    assert off.model.plain == [3] and not off.model.texts

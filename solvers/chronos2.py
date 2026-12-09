@@ -17,13 +17,19 @@ left-padding internally. Covariates go with their target as in fev-bench's
 ``predict_fev``, categories as strings.
 
 Text: a Chronos-3 checkpoint reads statements in fixed sentence forms, which
-its ``Translator`` (an LLM) writes from plain text. With ``use_text``, the
-structured effects of GIFT-Eval-CTX (``covariates.text``) are turned into
-these statements by rule (:mod:`benchmark_utils.gift_eval_ctx`) and given
-through ``predict_df``; any other text is ignored. With text, upstream
+its ``Translator`` (an LLM) writes from plain text. With text, upstream
 forecasts each item on its own, without its accuracy options, and clips the
-forecast at the stated floor and ceiling; a window with numerical covariates
-or a horizon it cannot forecast in one pass is forecast without text.
+forecast at a stated floor and ceiling. A univariate window without numerical
+covariates gets its ``covariates.text`` in one of two ways; any other window,
+and a horizon upstream cannot forecast in one pass, is forecast without text.
+
+- With ``use_text``, the structured effects of GIFT-Eval-CTX are turned into
+  statements by rule (:mod:`benchmark_utils.gift_eval_ctx`), without an LLM.
+- With ``translator="anthropic"`` (or ``"anthropic/<model id>"``), any other
+  text that comes with the dates of its series (Time-MMD) is translated on the
+  Claude API (:mod:`benchmark_utils.chronos3_translator`): its latest text
+  known at the cutoff, one billed request per window, with the credentials of
+  the environment (``ANTHROPIC_API_KEY``). Off by default.
 
 References
 ----------
@@ -64,6 +70,9 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
         Share information across the series of a batch.
     use_text : bool
         Chronos-3 only: read the structured effects of a GIFT-Eval-CTX window.
+    translator : str or None
+        Chronos-3 only: ``"anthropic"`` or ``"anthropic/<model id>"`` to have
+        the free text of a window translated on the Claude API.
     """
 
     name = "Chronos2"
@@ -78,6 +87,7 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
         "version": ["2", "3-base"],
         "cross_learning": [True],
         "use_text": [True],
+        "translator": [None],
     }
 
     @property
@@ -104,55 +114,117 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
         # predict_quantiles slices the native grid, no interpolation.
         return CANONICAL_QUANTILE_LEVELS
 
-    def _statements(self, inp, cov, prediction_length):
-        """The Chronos-3 statements of a window, empty when it has none."""
-        if not self.use_text or not str(self.version).startswith("3"):
-            return ()
-        text = getattr(cov, "text", None)
-        if text is None or not len(text[0]) or inp.shape[1] != 1:
-            return ()
+    def _text_plan(self, inp, cov, prediction_length):
+        """How a window reads its text: ``("rules", statements)``,
+        ``("llm", text, timestamps)`` or None for no text."""
+        if not str(self.version).startswith("3") or inp.shape[1] != 1:
+            return None
+        context = getattr(cov, "text", None)
+        if context is None or not len(context[0]):
+            return None
         if cov.hist_covars is not None or cov.future_covars is not None:
-            return ()
-        effects = parse_effects(text[0].texts[-1])
-        if effects is None:
-            return ()
-        history = inp[:, 0].numpy()
-        return tuple(
-            Statement(**fields)
-            for fields in chronos3_statements(effects, history, prediction_length)
+            return None
+        context = context[0]
+        effects = parse_effects(context.texts[-1])
+        if effects is not None:
+            if not self.use_text:
+                return None
+            history = inp[:, 0].numpy()
+            statements = tuple(
+                Statement(**fields)
+                for fields in chronos3_statements(effects, history, prediction_length)
+            )
+            return ("rules", statements) if statements else None
+        if self.translator is None or context.timestamps is None:
+            return None
+        return ("llm", context.texts[-1], context.timestamps[: len(inp)])
+
+    def _translator(self):
+        """The LLM translator, kept with its translations on the pipeline."""
+        if not hasattr(self.model, "benchmark_translator"):
+            from benchmark_utils.chronos3_translator import AnthropicTranslator
+
+            kind, _, model = str(self.translator).partition("/")
+            if kind != "anthropic":
+                raise ValueError(f"Unknown translator {self.translator!r}")
+            self.model.benchmark_translator = AnthropicTranslator(
+                **({"model": model} if model else {}),
+                text_version=self.model.model.text_config.text_version,
+                context_length=self.model.model_context_length,
+            )
+            self.model.benchmark_translations = {}
+        return self.model.benchmark_translator
+
+    def _translate(self, frame, texts, prediction_length):
+        """The ``ForecastTexts`` of dated windows, asking the LLM once per
+        window: the leakage probe forecasts every window a second time."""
+        translator, items = self._translator(), {}
+        cache, keys = self.model.benchmark_translations, {}
+        for item_id, group in frame.groupby("item_id"):
+            values = group["target"].to_numpy()
+            keys[item_id] = (
+                texts[item_id],
+                prediction_length,
+                str(group["timestamp"].iloc[-1]),
+                values.tobytes(),
+            )
+        missing = {i: texts[i] for i, key in keys.items() if key not in cache}
+        freq = None
+        if missing:
+            new = translator.translate_df(
+                frame[frame["item_id"].isin(missing)], missing, prediction_length
+            )
+            freq = new.freq
+            for item_id in missing:
+                cache[keys[item_id]] = new.items.get(item_id)
+        items = {i: cache[key] for i, key in keys.items() if cache[key] is not None}
+        return ForecastTexts(
+            freq=freq or pd.infer_freq(frame["timestamp"].iloc[:10]),
+            prediction_length=prediction_length,
+            text_version=translator.text_version,
+            items=items,
         )
 
-    def _forecast_with_text(self, inputs, statements, prediction_length):
-        """Forecast univariate windows with their statements through predict_df."""
+    def _forecast_with_text(self, inputs, plans, prediction_length):
+        """Forecast univariate windows with their text through predict_df."""
         freq = safe_freq(self.meta.get("freq"))
-        frames, items = [], {}
-        for i, (inp, item) in enumerate(zip(inputs, statements)):
-            timestamps = pd.date_range("2000-01-01", periods=len(inp), freq=freq)
+        dated = plans[0][0] == "llm"
+        frames, items, texts = [], {}, {}
+        for i, (inp, plan) in enumerate(zip(inputs, plans)):
+            item_id = f"{i:08d}"
+            if dated:
+                timestamps, texts[item_id] = pd.DatetimeIndex(plan[2]), plan[1]
+            else:
+                timestamps = pd.date_range("2000-01-01", periods=len(inp), freq=freq)
+                items[item_id] = ItemTranslation(timestamps[-1], plan[1])
             frames.append(
                 pd.DataFrame(
                     {
-                        "item_id": f"{i:08d}",
+                        "item_id": item_id,
                         "timestamp": timestamps,
                         "target": inp[:, 0].numpy(),
                     }
                 )
             )
-            if item:
-                items[f"{i:08d}"] = ItemTranslation(timestamps[-1], item)
-        texts = ForecastTexts(
-            freq=freq,
-            prediction_length=prediction_length,
-            text_version=self.model.model.text_config.text_version,
-            items=items,
-        )
+        frame = pd.concat(frames, ignore_index=True)
+        if dated:
+            forecast_texts = self._translate(frame, texts, prediction_length)
+            freq = forecast_texts.freq
+        else:
+            forecast_texts = ForecastTexts(
+                freq=freq,
+                prediction_length=prediction_length,
+                text_version=self.model.model.text_config.text_version,
+                items=items,
+            )
         with torch.no_grad():
             forecast = self.model.predict_df(
-                pd.concat(frames, ignore_index=True),
+                frame,
                 prediction_length=prediction_length,
                 quantile_levels=list(self.quantile_levels),
                 batch_size=self.batch_size,
                 freq=freq,
-                text=texts,
+                text=forecast_texts,
             )
         columns = [str(q) for q in self.quantile_levels]
         values = forecast.sort_values(["item_id", "timestamp"])[columns].to_numpy()
@@ -160,35 +232,34 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
         return [torch.from_numpy(v.copy()) for v in values]
 
     def forecast_batch(self, inputs, covariates, prediction_length):
-        statements = [
-            self._statements(inp, cov, prediction_length)
+        plans = [
+            self._text_plan(inp, cov, prediction_length)
             for inp, cov in zip(inputs, covariates)
         ]
-        if any(statements):
+        if any(plans):
             limit = self.model.max_output_patches * self.model.model_output_patch_size
-            if prediction_length <= limit:
-                # Windows with and without text are forecast apart: with text
-                # in a call, upstream drops cross-learning for all of its items.
-                with_text = [i for i, item in enumerate(statements) if item]
-                rest = [i for i, item in enumerate(statements) if not item]
-                outputs = [None] * len(inputs)
-                forecasts = self._forecast_with_text(
-                    [inputs[i] for i in with_text],
-                    [statements[i] for i in with_text],
-                    prediction_length,
+            if prediction_length > limit:
+                plans = [None] * len(inputs)
+        # Windows with rule statements, with text to translate and without
+        # text are forecast apart: they differ in their timestamps, and with
+        # text in a call upstream drops cross-learning for all of its items.
+        outputs = [None] * len(inputs)
+        for kind in ("rules", "llm", None):
+            idx = [i for i, plan in enumerate(plans) if (plan and plan[0]) == kind]
+            if not idx:
+                continue
+            batch = [inputs[i] for i in idx]
+            if kind is None:
+                forecasts = self._forecast(
+                    batch, [covariates[i] for i in idx], prediction_length
                 )
-                for i, forecast in zip(with_text, forecasts):
-                    outputs[i] = forecast
-                if rest:
-                    forecasts = self._forecast(
-                        [inputs[i] for i in rest],
-                        [covariates[i] for i in rest],
-                        prediction_length,
-                    )
-                    for i, forecast in zip(rest, forecasts):
-                        outputs[i] = forecast
-                return outputs
-        return self._forecast(inputs, covariates, prediction_length)
+            else:
+                forecasts = self._forecast_with_text(
+                    batch, [plans[i] for i in idx], prediction_length
+                )
+            for i, forecast in zip(idx, forecasts):
+                outputs[i] = forecast
+        return outputs
 
     def _forecast(self, inputs, covariates, prediction_length):
         # inputs: list of (T, C) tensors; Chronos-2 expects (C, T)

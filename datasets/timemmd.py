@@ -3,8 +3,9 @@
 Time-MMD pairs one numerical series per domain with texts about it: excerpts
 of reports and of web search results, each with the period it covers. This
 dataset forecasts the default target of a domain (``OT``) and passes the
-texts as ``covariates.text``: a window gets the texts whose period ended
-before its cutoff, and solvers that cannot read text ignore them.
+texts as ``covariates.text``, with the dates of the steps: a window gets the
+texts whose period ended before its cutoff, and solvers that cannot read text
+ignore them.
 
 The domains are monthly (Agriculture, Economy, Security, SocialGood,
 Traffic), weekly (Climate, Energy, Health_AFR, Health_US) or daily
@@ -104,7 +105,7 @@ def load_target(numerical):
     return values[keep], df["start"].to_numpy()[keep], df["end"].to_numpy()[keep]
 
 
-def text_context(texts, step_end, lag=0):
+def text_context(texts, step_end, lag=0, timestamps=None):
     """Date the texts on the steps of a series.
 
     Parameters
@@ -115,6 +116,8 @@ def text_context(texts, step_end, lag=0):
         Last day of each step of the series.
     lag : int
         Steps to hold each text back.
+    timestamps : np.ndarray (T,) of datetime64 or None
+        First day of each step, kept on the context.
 
     Returns
     -------
@@ -128,7 +131,7 @@ def text_context(texts, step_end, lag=0):
     end = pd.to_datetime(texts.loc[keep, "end_date"]).to_numpy()
     order = np.argsort(end, kind="stable")
     available = np.searchsorted(step_end, end[order], side="left") + 1 + lag
-    return TextContext(available, fact[keep].to_numpy()[order].tolist())
+    return TextContext(available, fact[keep].to_numpy()[order].tolist(), timestamps)
 
 
 class Dataset(BaseDataset):
@@ -207,7 +210,7 @@ class Dataset(BaseDataset):
             pd.read_csv(root / "textual" / self.domain / f"{self.domain}_{kind}.csv")
             for kind in TEXT_SOURCES[self.text_source]
         )
-        context = text_context(texts, step_end, self.text_lag)
+        context = text_context(texts, step_end, self.text_lag, step_start)
         covariates = Covariates(text=[context])
 
         return dict(

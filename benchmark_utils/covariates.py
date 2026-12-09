@@ -22,10 +22,14 @@ class TextContext:
         which a forecaster may read it, as a timestep index of the series.
     texts
         The ``n_texts`` strings.
+    timestamps
+        ``None``, or the datetime64 array of shape (time,) of the steps of the
+        series, for the solvers that read a text against the calendar.
     """
 
     available_from: np.ndarray
     texts: Sequence[str]
+    timestamps: np.ndarray | None = None
 
     def __post_init__(self):
         if len(self.available_from) != len(self.texts):
@@ -39,7 +43,9 @@ class TextContext:
     def until(self, cutoff: int) -> "TextContext":
         """The texts known when forecasting from ``cutoff``."""
         n = int(np.searchsorted(self.available_from, cutoff, side="right"))
-        return TextContext(self.available_from[:n], list(self.texts[:n]))
+        return TextContext(
+            self.available_from[:n], list(self.texts[:n]), self.timestamps
+        )
 
 
 @dataclass(frozen=True)
