@@ -34,7 +34,12 @@ N_BOOTSTRAP = 200
 # baseline exists at all. TabArena anchors default RandomForest at 1000 for
 # the same reason: a fixed, well-understood reference makes the Elo gap
 # interpretable across metrics and across re-runs.
-BASELINE_PREFERENCES = ("seasonal naive", "seasonal_naive", "naive")
+BASELINE_PREFERENCES = (
+    "seasonal naive",
+    "seasonal_naive",
+    "seasonalnaive",
+    "naive",
+)
 
 
 def _short(name: str) -> str:
@@ -61,7 +66,7 @@ def _elo_table(
     """Compute per-solver Elo + 95% bootstrap CI.
 
     Returns ``(table, anchor_name)`` where ``table`` is a DataFrame sorted by
-    Elo descending with columns (solver, elo, ci_low, ci_high, games), and
+    Elo descending with columns (name, solver, elo, ci_low, ci_high, games), and
     ``anchor_name`` is the short name of the solver pinned at ``ELO_ANCHOR``
     (or ``None`` if mean-anchoring was used).
     """
@@ -87,6 +92,7 @@ def _elo_table(
 
     out = pd.DataFrame(
         {
+            "name": elo.index,
             "solver": [_short(s) for s in elo.index],
             "elo": elo["elo"].to_numpy(),
             "ci_low": (elo["elo"] - elo["elo-"]).to_numpy(),

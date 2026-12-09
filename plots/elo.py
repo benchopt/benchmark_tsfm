@@ -13,7 +13,34 @@ from benchmark_utils.elo import (
     _short,
 )
 from benchmark_utils.metrics import is_higher_better
+from benchmark_utils.plot_utils import pivot
 from benchopt import BasePlot
+
+
+def _elo_scores(df, col):
+    """Solvers × datasets ``col``, lower is better, or None without enough data.
+
+    Unlike the boards of ``benchmark_utils.plot_utils``, which count a failed
+    run as the worst score, a dataset where any solver failed is dropped.
+    """
+    if col not in df.columns:
+        return None
+    scores = pivot(df, col)
+
+    # For higher-is-better metrics, negate so that _pairwise_wins
+    # (which treats lower as better) computes wins correctly.
+    if is_higher_better(col):
+        scores = -scores
+
+    # Strict clean: drop datasets where any solver is NaN (Elo needs
+    # complete games), then drop all-tied datasets (variance == 0).
+    scores = scores.loc[:, scores.notna().all(axis=0)]
+    if scores.shape[1] > 0:
+        scores = scores.loc[:, scores.var(axis=0, skipna=False) > 0]
+    if scores.shape[0] < 2 or scores.shape[1] < 2:
+        return None
+
+    return scores
 
 
 class Plot(BasePlot):
@@ -51,29 +78,11 @@ class Plot(BasePlot):
     }
 
     def plot(self, df, objective_column):
-        pivot = df.pivot_table(
-            index="solver_name",
-            columns="dataset_name",
-            values=objective_column,
-            aggfunc="mean",
-        )
-        # For higher-is-better metrics, negate so that the Elo fit
-        # (which treats lower as better) computes wins correctly.
-        if is_higher_better(objective_column):
-            pivot = -pivot
-
-        # Strict clean: drop datasets where any solver is NaN (Elo needs
-        # complete games), then drop all-tied datasets (variance == 0).
-        pivot = pivot.loc[:, pivot.notna().all(axis=0)]
-        if pivot.shape[1] > 0:
-            var = pivot.var(axis=0, skipna=False)
-            pivot = pivot.loc[:, var > 0]
-
-        k, n = pivot.shape
-        if k < 2 or n < 2:
+        scores = _elo_scores(df, objective_column)
+        if scores is None:
             return [{"y": [0.0], "label": "(insufficient data)", "text": ""}]
 
-        table, _ = _elo_table(pivot)
+        table, _ = _elo_table(scores)
         bars = []
         for row in table.itertuples(index=False):
             bars.append(
@@ -92,19 +101,11 @@ class Plot(BasePlot):
         return bars
 
     def get_metadata(self, df, objective_column):
-        # Re-derive the anchor name from the same data the plot() call saw
-        # so the title accurately reflects which solver sits at 1000.
-        anchor_name = None
-        pivot = df.pivot_table(
-            index="solver_name",
-            columns="dataset_name",
-            values=objective_column,
-            aggfunc="mean",
-        )
-        pivot = pivot.loc[:, pivot.notna().all(axis=0)]
-        if pivot.shape[0] >= 2:
-            baseline = _find_baseline(list(pivot.index))
-            anchor_name = _short(baseline) if baseline else None
+        # The anchor of the same scores as plot(), so that the title names
+        # the solver that sits at 1000.
+        scores = _elo_scores(df, objective_column)
+        baseline = None if scores is None else _find_baseline(list(scores.index))
+        anchor_name = _short(baseline) if baseline else None
 
         if anchor_name:
             anchor_desc = f"{anchor_name} = {ELO_ANCHOR:.0f}"
