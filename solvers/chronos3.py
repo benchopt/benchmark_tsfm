@@ -20,8 +20,8 @@ its ``covariates.text`` in one of two ways:
 - The structured effects of GIFT-Eval-CTX are turned into statements by rule
   (:mod:`benchmark_utils.gift_eval_ctx`), without an LLM. ``use_text=False``
   turns this off.
-- Any other text that comes with the dates of its series (Time-MMD,
-  Context is Key; a text of several named fields is given as these fields) is
+- Any other text that comes with the dates of its series (Context is Key; a
+  text of several named fields is given as these fields) is
   written as statements by an LLM, upstream's ``Translator``, when
   ``translator`` names where to call it: ``"anthropic"`` for the Claude API
   (:mod:`benchmark_utils.chronos3_translator`, with ``ANTHROPIC_API_KEY``) or
