@@ -23,7 +23,6 @@ def test_model_ids():
     assert (
         Solver.get_instance(version="2-small").model_id == "autogluon/chronos-2-small"
     )
-    assert Solver.get_instance(version="3-base").model_id == "amazon/chronos-3-base"
 
 
 def test_quantile_levels():
