@@ -60,6 +60,7 @@ from benchmark_utils.metrics import (  # noqa: F401  (re-exported)
     is_higher_better,
     windows_valid_mask,
 )
+from benchmark_utils.windowing import window_contexts, window_row_index
 
 
 class Objective(BaseObjective):
@@ -196,6 +197,14 @@ class Objective(BaseObjective):
                 nan_masks, self.cutoff_indexes, y_true.shape
             )
 
+        # Per-row history ``x[:cutoff]``, NaN where imputed, aligned with
+        # the rows of ``y_true``. Metrics that scale by each window's own
+        # history (e.g. ``time_mase``, ``fev_mase``) read it.
+        contexts = window_contexts(self.X_test, self.cutoff_indexes, nan_masks)
+        # Per-row (series index, window index counted from the series end,
+        # 0 = last window). Metrics that score each window on its own
+        # (e.g. ``fev_*``) group rows by it; the others ignore it.
+        row_index = window_row_index(self.cutoff_indexes)
         kwargs = dict(
             y_train=self.X_train,
             seasonality=self.meta.get("seasonality", 1),
@@ -204,6 +213,8 @@ class Objective(BaseObjective):
             cutoff_indexes=self.cutoff_indexes,
             nan_masks=nan_masks,
             valid_mask=valid_mask,
+            contexts=contexts,
+            row_index=row_index,
         )
         result = {
             name: ALL_METRICS[name](y_true, forecast, **kwargs) for name in self.metrics
