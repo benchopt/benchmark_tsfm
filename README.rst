@@ -52,6 +52,15 @@ Type checking is configured in ``pyproject.toml``; run it with:
 
    $ pip install pyright && pyright
 
+License
+-------
+
+The code in this repository is released under the `MIT License <LICENSE>`_.
+
+Some datasets, models, and other third-party resources used or downloaded by this
+repository may carry different licenses. Please refer to their respective terms and
+ensure compliance with them separately.
+
 .. |Build Status| image:: https://github.com/benchopt/benchmark_tsfm/workflows/Tests/badge.svg
    :target: https://github.com/benchopt/benchmark_tsfm/actions
 .. |Python 3.12+| image:: https://img.shields.io/badge/python-3.12%2B-blue
