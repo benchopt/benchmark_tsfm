@@ -20,7 +20,8 @@ its ``covariates.text`` in one of two ways:
 - The structured effects of GIFT-Eval-CTX are turned into statements by rule
   (:mod:`benchmark_utils.gift_eval_ctx`), without an LLM. ``use_text=False``
   turns this off.
-- Any other text that comes with the dates of its series (Time-MMD) is
+- Any other text that comes with the dates of its series (Time-MMD,
+  Context is Key; a text of several named fields is given as these fields) is
   written as statements by an LLM, upstream's ``Translator``, when
   ``translator`` names where to call it: ``"anthropic"`` for the Claude API
   (:mod:`benchmark_utils.chronos3_translator`, with ``ANTHROPIC_API_KEY``) or
@@ -47,6 +48,7 @@ from chronos import Chronos3Pipeline
 from chronos.chronos3.text import ForecastTexts, ItemTranslation, Statement
 
 from benchmark_utils.chronos import ChronosSolver
+from benchmark_utils.covariates import text_fields
 from benchmark_utils.forecasting_constants import safe_freq
 from benchmark_utils.gift_eval_ctx import chronos3_statements, parse_effects
 
@@ -176,14 +178,18 @@ class Solver(ChronosSolver):
                 str(group["timestamp"].iloc[-1]),
                 group["target"].to_numpy().tobytes(),
             )
-        missing = {i: texts[i] for i, key in keys.items() if key not in cache}
+        missing = {
+            i: text_fields(texts[i]) for i, key in keys.items() if key not in cache
+        }
         freq = None
-        if missing:
+        # A call takes texts with the same named fields.
+        for names in {tuple(fields) for fields in missing.values()}:
+            group = {i: f for i, f in missing.items() if tuple(f) == names}
             new = translator.translate_df(
-                frame[frame["item_id"].isin(missing)], missing, prediction_length
+                frame[frame["item_id"].isin(group)], group, prediction_length
             )
             freq = new.freq
-            for item_id in missing:
+            for item_id in group:
                 cache[keys[item_id]] = new.items.get(item_id)
         items = {i: cache[key] for i, key in keys.items() if cache[key] is not None}
         return ForecastTexts(

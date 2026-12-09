@@ -5,10 +5,32 @@ series) or a sequence with one entry per series. Datasets without
 covariates just pass ``Covariates()`` (all fields ``None``).
 """
 
+import re
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
+
+
+def labelled_text(fields: Mapping[str, str]) -> str:
+    """A text of several named fields, each under its ``[name]`` heading.
+
+    Empty fields keep their heading, so every text of a dataset names the
+    same fields. :func:`text_fields` reads it back.
+    """
+    return "\n\n".join(f"[{name}]\n{text.strip()}" for name, text in fields.items())
+
+
+_HEADING = re.compile(r"^\[([A-Za-z_][A-Za-z0-9_ ]*)\]$", re.MULTILINE)
+
+
+def text_fields(text: str) -> dict[str, str]:
+    """The named fields of a :func:`labelled_text`; any other text is the one
+    field ``"text"``."""
+    parts = _HEADING.split(text)
+    if len(parts) < 3 or parts[0].strip():
+        return {"text": text}
+    return {name: body.strip() for name, body in zip(parts[1::2], parts[2::2])}
 
 
 @dataclass(frozen=True)

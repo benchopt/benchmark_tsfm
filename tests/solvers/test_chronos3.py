@@ -9,7 +9,7 @@ import pytest
 import torch
 from benchopt.benchmark import Benchmark
 
-from benchmark_utils.covariates import Covariates, TextContext
+from benchmark_utils.covariates import Covariates, TextContext, labelled_text
 from benchmark_utils.gift_eval_ctx import effects_text
 
 BENCHMARK_DIR = Path(__file__).parents[2]
@@ -115,7 +115,7 @@ class FakeTranslator:
         self.calls.append(dict(text))
         items = {}
         for item_id, group in df.groupby("item_id"):
-            statement = Statement(sentence=text[item_id], type="waypoint")
+            statement = Statement(sentence=str(text[item_id]), type="waypoint")
             items[item_id] = ItemTranslation(group["timestamp"].iloc[-1], (statement,))
         return ForecastTexts("W-MON", prediction_length, 1, items)
 
@@ -135,7 +135,8 @@ def test_chronos3_translates_dated_free_text():
     # The dated window reads its latest text; a text without dates, and a
     # window with no text known yet, are forecast without.
     assert [float(o[0, 0, 0]) for o in out] == [1.0, -1.0, -1.0]
-    assert solver.model.benchmark_translator.calls == [{"00000000": "prices rose"}]
+    calls = solver.model.benchmark_translator.calls
+    assert calls == [{"00000000": {"text": "prices rose"}}]
     (frame,) = solver.model.frames
     assert list(frame["timestamp"]) == list(dates[:20])
     # A second pass on the same windows, as the leakage probe does, asks nothing.
@@ -204,3 +205,27 @@ def test_no_translator_by_default_and_unknown_ones(translators):
     bad = Solver.get_instance(translator="openai")
     with pytest.raises(ValueError, match="Unknown translator 'openai'"):
         bad.set_objective([np.zeros((8, 1))], None, "forecasting", freq="W")
+
+
+def test_chronos3_gives_the_fields_of_a_text_to_the_translator():
+    solver = Solver.get_instance(translator="anthropic")
+    solver.model, solver.meta = FakeTextPipeline(), {"freq": "h"}
+    solver.model.benchmark_translator = FakeTranslator()
+    solver.model.benchmark_translations = {}
+    dates = np.arange("2024-01-01", "2024-01-03", dtype="datetime64[h]")
+    history = torch.linspace(1.0, 2.0, 24)[:, None]
+    fields = {
+        "background": "Load of a city.",
+        "scenario": "A heat wave.",
+        "constraints": "",
+    }
+
+    def window(text):
+        return Covariates(text=[TextContext(np.array([24]), [text], dates)])
+
+    covariates = [window(labelled_text(fields)), window("Prices rose.")]
+    out = solver.forecast_batch([history, history], covariates, prediction_length=2)
+    assert [float(o[0, 0, 0]) for o in out] == [1.0, 1.0]
+    # One call per set of field names: upstream wants them equal within a call.
+    calls = sorted(solver.model.benchmark_translator.calls, key=str)
+    assert calls == [{"00000000": fields}, {"00000001": {"text": "Prices rose."}}]
