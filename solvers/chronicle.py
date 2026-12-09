@@ -27,6 +27,7 @@ import importlib.util
 import json
 
 import torch
+from einops import rearrange
 from huggingface_hub import hf_hub_download
 from safetensors.torch import load_file
 
@@ -47,7 +48,7 @@ def fetch(filename):
 
 class Solver(LinearProbeHead, BaseTSFMSolver):
     name = "Chronicle"
-    requirements = ["pip::safetensors", "pip::huggingface-hub"]
+    requirements = ["pip::safetensors", "pip::huggingface-hub", "pip::einops"]
 
     parameters = {
         "stage": [1, 2],
@@ -161,12 +162,10 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
         )
 
         def embed(x):  # (B, T, C) -> B windows of (patches, C * D)
-            # One sequence per channel: (B, T, C) -> (B * C, T)
-            values, mask = self._patches(x.float().transpose(1, 2).flatten(0, 1))
+            values, mask = self._patches(rearrange(x.float(), "b t c -> (b c) t"))
             self._forward(values, mask)
             h = captured["h"][:, 1:].float().cpu()  # without the BOS position
-            # (B * C, N, D) -> (B, N, C * D)
-            return h.unflatten(0, (len(x), -1)).transpose(1, 2).flatten(2)
+            return rearrange(h, "(b c) n d -> b n (c d)", b=len(x))
 
         try:
             batch_size = max(1, self.batch_size // inputs[0].shape[-1])
