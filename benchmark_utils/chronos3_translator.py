@@ -9,6 +9,8 @@ request on the Claude API through the ``anthropic`` SDK
 item is one billed request.
 """
 
+import threading
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -43,6 +45,13 @@ class AnthropicTranslator(Translator):
         Whether to cache the system prompt, the same for every item of a call.
     **kwargs
         Passed to ``Translator``.
+
+    Attributes
+    ----------
+    usage : collections.Counter
+        The tokens of all calls so far, by the fields of the API's ``usage``
+        (``input_tokens``, ``output_tokens``, ``cache_creation_input_tokens``,
+        ``cache_read_input_tokens``), and their number as ``requests``.
     """
 
     def __init__(
@@ -74,6 +83,8 @@ class AnthropicTranslator(Translator):
         self.effort = effort
         self.fallbacks = fallbacks
         self.cache_prompt = cache_prompt
+        self.usage: Counter = Counter()
+        self._usage_lock = threading.Lock()
 
     def _request(self, system: Sequence[str], user: str, tool: Mapping[str, Any]):
         cache = {"cache_control": {"type": "ephemeral"}} if self.cache_prompt else {}
@@ -123,6 +134,15 @@ class AnthropicTranslator(Translator):
             if e.status_code >= 500:
                 raise TranslationError(str(e)) from e
             raise  # a bad request, key or model: not a matter of asking again
+        with self._usage_lock:  # items are translated in parallel
+            self.usage["requests"] += 1
+            for field in (
+                "input_tokens",
+                "output_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ):
+                self.usage[field] += getattr(response.usage, field, None) or 0
         calls = [
             block.input
             for block in response.content

@@ -63,8 +63,10 @@ def translator(api, model="claude-opus-5-5", **kwargs):
 
 def test_request_and_reply():
     api = Api()
-    reply = translator(api, effort="low")._complete(["RULES"], "ITEM", TOOL)
+    claude = translator(api, effort="low")
+    reply = claude._complete(["RULES"], "ITEM", TOOL)
     assert reply == {"per_variate": []}
+    assert +claude.usage == {"requests": 1, "input_tokens": 1, "output_tokens": 2}
     headers, body = api.requests[0]
     assert body["model"] == "claude-opus-5-5" and body["stream"] is True
     assert body["messages"] == [{"role": "user", "content": "ITEM"}]
