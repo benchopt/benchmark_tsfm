@@ -4,8 +4,8 @@ Directly supports:
   - forecasting : zero-shot point forecast via ``MOMENTPipeline.forecast``
 
 Additionally provides:
-  - ``embed_batch``: pooled patch embeddings for classification via the
-    default adaptation strategies.
+  - ``time_embed_batch``: per-patch embeddings, which the base solver
+    mean-pools for classification and probes per patch for event detection.
 
 Model loading is done in ``set_objective`` (untimed).
 
@@ -13,31 +13,38 @@ References:
     https://huggingface.co/AutonLab/MOMENT-1-large
 """
 
-import numpy as np
 import torch
+from einops import rearrange
 from momentfm import MOMENTPipeline
 
-from benchmark_utils.adapters import POOLERS
-from benchmark_utils.base_solver import BaseTSFMSolver, LinearProbeHead
+from benchmark_utils.base_solver import (
+    BaseTSFMSolver,
+    LinearProbeHead,
+    embed_in_batches,
+)
 
 
 class Solver(LinearProbeHead, BaseTSFMSolver):
     """Moment foundation model solver.
 
-    Supports forecasting (zero-shot) and classification (linear probe).
+    Supports forecasting (zero-shot), classification (linear probe) and
+    event detection (per-patch linear probe).
     """
 
     name = "Moment"
 
     requirements = [
         "pip::momentfm @ git+https://github.com/moment-timeseries-foundation-model/moment.git",
+        "pip::einops",
     ]
 
     sampling_strategy = "run_once"
 
+    # 512-step windows per forward pass in time_embed_batch.
+    EMBED_BATCH_SIZE = 32
+
     parameters = {
         "checkpoint": ["AutonLab/MOMENT-1-large"],
-        "pooler": ["mean"],
     }
 
     test_config = {
@@ -46,7 +53,7 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
 
     @property
     def supported_tasks(self):
-        return {"forecasting", "classification"}
+        return {"forecasting", "classification", "event_detection"}
 
     @property
     def model_id(self):
@@ -100,23 +107,39 @@ class Solver(LinearProbeHead, BaseTSFMSolver):
             results.append(arr.unsqueeze(-1))  # (H, C, 1)
         return results
 
-    def embed_batch(self, inputs):
-        pooler = POOLERS[self.pooler]()
+    def time_embed_batch(self, inputs):
+        """One (patches, C * D) array per (T, C) input."""
+        # MOMENT-1 reads 512-step windows: series are left-padded to a multiple
+        # of 512 and the padded patches dropped. A partly missing patch is
+        # masked, so the first patch is completed with the first value.
         device = next(self.model.parameters()).device
-        results = []
+        patch_len = self.model.patch_len
+        context = 64 * patch_len
+        windows, counts, pads = [], [], []
         for inp in inputs:
-            # inp: (T, C) — Moment expects (1, C, T)
-            x_enc = inp.float().T.unsqueeze(0).to(device)  # (1, C, T)
+            pad = (-inp.shape[0]) % context
+            x = inp.float().T
+            x = torch.cat([x[:, :1].expand(-1, pad % patch_len), x], dim=1)
+            x = torch.nn.functional.pad(x, (pad - pad % patch_len, 0), value=torch.nan)
+            series_windows = x.reshape(len(x), -1, context).permute(1, 2, 0)
+            windows.extend(series_windows)  # (context, C) each
+            counts.append(len(series_windows))
+            pads.append(pad)
 
+        def embed(x):  # (B, context, C) -> B windows of (64, C * D)
+            mask = torch.isfinite(x).all(dim=-1).float()  # padding and gaps
             with torch.no_grad():
-                outputs = self.model.embed(x_enc=x_enc, reduction="none")
-                emb = outputs.embeddings  # (1, C, n_patches, D)
+                out = self.model.embed(
+                    x_enc=torch.nan_to_num(x).transpose(1, 2).to(device),
+                    input_mask=mask.to(device),
+                    reduction="none",
+                )
+            return rearrange(out.embeddings.float().cpu(), "b c p d -> b p (c d)")
 
-            if isinstance(emb, torch.Tensor):
-                emb = emb.cpu().numpy()
-
-            # (1, C, n_patches, D) → (1, n_patches, C, D) to match pooler convention
-            emb_4d = emb.transpose(0, 2, 1, 3)
-            pooled = pooler.pool(emb_4d)  # (1, C, D)
-            results.append(torch.from_numpy(pooled[0].reshape(-1).astype(np.float32)))
+        embs = embed_in_batches(windows, embed, self.EMBED_BATCH_SIZE)
+        results, start = [], 0
+        for n, pad in zip(counts, pads):
+            results.append(torch.cat(embs[start : start + n])[pad // patch_len :])
+            embs[start : start + n] = [None] * n  # frees the windows as we go
+            start += n
         return results
