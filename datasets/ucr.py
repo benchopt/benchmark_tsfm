@@ -1,6 +1,7 @@
 """UCR Archive time series classification dataset.
 
-Uses tslearn to download and load any UCR/UEA dataset by name.
+Uses tslearn to download and load any UCR/UEA dataset by name, with an
+aeon fallback for the releases it does not support.
 Each time series is returned as a (T, C) numpy array; labels are integers.
 
 Data contract output
@@ -15,6 +16,7 @@ n_classes : int
 """
 
 import json
+import warnings
 
 import numpy as np
 import pooch
@@ -34,6 +36,39 @@ def _fetch_table():
     )
 
 
+def _load_ucr(
+    dataset_name: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Load a UCR/UEA dataset with tslearn, falling back to aeon."""
+    X_tr, y_tr, X_te, y_te = UCR_UEA_datasets().load_dataset(dataset_name)
+    if X_tr is not None:
+        return X_tr, y_tr, X_te, y_te
+
+    from aeon.datasets import load_classification
+
+    # Flags pinned: their defaults flip to False in aeon 1.5.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore", message=".*load_classification parameters", category=FutureWarning
+        )
+        path = str(config.get_data_path(key="UCR"))
+        X_tr, y_tr = load_classification(
+            dataset_name,
+            split="train",
+            extract_path=path,
+            load_equal_length=True,
+            load_no_missing=True,
+        )
+        X_te, y_te = load_classification(
+            dataset_name,
+            split="test",
+            extract_path=path,
+            load_equal_length=True,
+            load_no_missing=True,
+        )
+    return X_tr, y_tr, X_te, y_te
+
+
 class Dataset(BaseDataset):
     """UCR Archive classification dataset.
 
@@ -49,7 +84,7 @@ class Dataset(BaseDataset):
     # Read by the solvers' skip without loading the data.
     task = "classification"
 
-    requirements = ["pip::tslearn", "pip::pooch"]
+    requirements = ["pip::tslearn", "pip::pooch", "pip::aeon>=1.4"]
 
     parameters = {
         "dataset_name": ["ECG5000"],
@@ -74,12 +109,11 @@ class Dataset(BaseDataset):
         return meta
 
     def prepare(self):
-        UCR_UEA_datasets().load_dataset(self.dataset_name)
+        _load_ucr(self.dataset_name)
         _fetch_table()
 
     def get_data(self):
-        loader = UCR_UEA_datasets()
-        X_tr, y_tr, X_te, y_te = loader.load_dataset(self.dataset_name)
+        X_tr, y_tr, X_te, y_te = _load_ucr(self.dataset_name)
 
         # tslearn returns (N, T, C) — already the right layout.
         X_tr = np.asarray(X_tr, dtype=np.float32)

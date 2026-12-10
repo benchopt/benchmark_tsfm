@@ -42,7 +42,7 @@ jobs:
         # solvers and datasets exercised by tests/ (the single source of truth).
         run: |
           pip install --group dev
-          benchopt install . -s Chronos2 -s Timestral -s TabICL-v2 -d FEV -y
+          benchopt install . -s Chronos2 -s Timestral -s TabICL-v2 -d FEV -d UCR -y
       - name: Run all pytest tests
         # ``python -m pytest`` (not the bare ``pytest`` script) puts the repo
         # root on sys.path, so ``import benchmark_utils`` resolves to the real
